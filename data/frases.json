@@ -80,5 +80,15 @@
    "propuestaPor": "Alba"
   }
  ],
- "propuestas": []
+ "propuestas": [
+  {
+   "id": "3abe294ed7ac",
+   "frase": "Mente ociosa, taller de satanás",
+   "contexto": "Inspirada en la regla de San Benito",
+   "fecha": "",
+   "autor": "Pati",
+   "quien": "92f47b233d71c860620c",
+   "creado": "2026-12-07T21:59:12.326Z"
+  }
+ ]
 }
