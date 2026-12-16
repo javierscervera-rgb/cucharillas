@@ -17,6 +17,12 @@
      SECRETO          (tipo "Secret")  texto largo y aleatorio: cifra las cuentas y firma
                       las sesiones. Si se cambia, todas las cuentas dejan de valer.
 
+   Obligatorio (Settings → Bindings → R2 bucket):
+     DATOS            almacén R2 privado donde viven las fotos de la galería y de los
+                      perfiles y los archivos data/galeria.json, data/perfiles.json y
+                      data/frases.json. Nada de eso está ya en el repositorio público:
+                      solo se entrega a quien ha entrado con su cuenta.
+
    Recomendado (Settings → Bindings → KV namespace):
      INTENTOS         espacio KV para contar los intentos fallidos al entrar o al poner
                       el código del grupo. Sin él, el límite solo vale dentro de cada
@@ -33,13 +39,18 @@ export default {
     const cors = {
       "Access-Control-Allow-Origin": !permitidos.length ? "*" : permitidos.includes(origen) ? origen : permitidos[0],
       "Vary": "Origin",
-      "Access-Control-Allow-Methods": "POST, OPTIONS",
-      "Access-Control-Allow-Headers": "Content-Type, X-Galeria, X-Token, X-Evento, X-Tipo",
+      "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+      "Access-Control-Allow-Headers": "Content-Type, Range, X-Galeria, X-Token, X-Evento, X-Tipo",
+      "Access-Control-Expose-Headers": "Content-Length, Content-Range",
       "Content-Type": "application/json; charset=utf-8"
     };
     const responder = (cuerpo, estado = 200) => new Response(JSON.stringify(cuerpo), { status: estado, headers: cors });
 
     if (request.method === "OPTIONS") return new Response(null, { headers: cors });
+    if ((request.method === "GET" || request.method === "HEAD") && new URL(request.url).pathname === "/f") {
+      try { return await servirArchivo(request, env, cors); }
+      catch (e) { return new Response("Error", { status: 500 }); }
+    }
     if (request.method !== "POST") return responder({ error: "Método no permitido" }, 405);
 
     if (permitidos.length && origen && !permitidos.includes(origen)) return responder({ error: "Origen no permitido" }, 403);
@@ -63,6 +74,12 @@ export default {
     // Frases míticas: votos, comentarios y propuestas
     if (datos && datos.servicio === "frases") {
       try { return await frases(datos, env, responder); }
+      catch (e) { return responder({ error: "Error en el servidor: " + (e && e.message || e) }, 500); }
+    }
+
+    // Lectura de datos privados (perfiles) y gestión desde el panel de responsables
+    if (datos && datos.servicio === "datos") {
+      try { return await servicioDatos(datos, env, responder); }
       catch (e) { return responder({ error: "Error en el servidor: " + (e && e.message || e) }, 500); }
     }
 
@@ -142,18 +159,17 @@ export default {
   }
 };
 
-async function subirArchivo(env, ruta, base64, mensaje) {
-  const previo = await gh(env, `${ruta}?ref=${encodeURIComponent(env.RAMA || "main")}`);
-  const cuerpo = { message: mensaje, content: base64, branch: env.RAMA || "main" };
-  if (previo.ok) cuerpo.sha = (await previo.json()).sha;
-  return gh(env, ruta, { method: "PUT", body: JSON.stringify(cuerpo) });
+async function subirArchivo(env, ruta, base64, mensaje, tipo = "image/jpeg") {
+  try {
+    const bytes = Uint8Array.from(atob(base64), c => c.charCodeAt(0));
+    await env.DATOS.put(ruta, bytes, { httpMetadata: { contentType: tipo } });
+    return { ok: true, status: 200 };
+  } catch (e) { return { ok: false, status: 500 }; }
 }
 
-async function borrarArchivo(env, ruta, mensaje) {
-  const previo = await gh(env, `${ruta}?ref=${encodeURIComponent(env.RAMA || "main")}`);
-  if (!previo.ok) return;
-  const { sha } = await previo.json();
-  await gh(env, ruta, { method: "DELETE", body: JSON.stringify({ message: mensaje, sha, branch: env.RAMA || "main" }) });
+async function borrarArchivo(env, ruta) {
+  ruta = String(ruta || "").split("?")[0];
+  if (ruta) await env.DATOS.delete(ruta);
 }
 
 async function gh(env, ruta, opciones = {}) {
@@ -167,20 +183,68 @@ async function gh(env, ruta, opciones = {}) {
 }
 
 async function leer(env) {
-  const r = await gh(env, `data/perfiles.json?ref=${encodeURIComponent(env.RAMA || "main")}`);
-  if (r.status === 404) return { lista: [], sha: null };
-  const j = await r.json();
-  const texto = new TextDecoder().decode(Uint8Array.from(atob(j.content.replace(/\s/g, "")), c => c.charCodeAt(0)));
-  return { lista: JSON.parse(texto).perfiles || [], sha: j.sha };
+  const { datos, etag } = await leerJSON(env, "data/perfiles.json");
+  return { lista: Array.isArray(datos.perfiles) ? datos.perfiles : [], sha: etag };
 }
 
-async function escribir(env, lista, sha, mensaje) {
-  const bytes = new TextEncoder().encode(JSON.stringify({ perfiles: lista }, null, 2) + "\n");
-  let bin = "";
-  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
-  const cuerpo = { message: mensaje, content: btoa(bin), branch: env.RAMA || "main" };
-  if (sha) cuerpo.sha = sha;
-  return gh(env, "data/perfiles.json", { method: "PUT", body: JSON.stringify(cuerpo) });
+async function escribir(env, lista, sha) {
+  return escribirJSON(env, "data/perfiles.json", { perfiles: lista }, sha);
+}
+
+/* ----- Almacén privado (R2) -----
+   Los JSON se escriben solo si nadie los ha cambiado desde que se leyeron
+   (etag): si no, devuelve 409 y quien llama lo vuelve a intentar. */
+async function leerJSON(env, ruta) {
+  const o = await env.DATOS.get(ruta);
+  if (!o) return { datos: {}, etag: null };
+  return { datos: JSON.parse((await o.text()) || "{}"), etag: o.etag };
+}
+async function escribirJSON(env, ruta, datos, etag) {
+  const opciones = { httpMetadata: { contentType: "application/json; charset=utf-8" } };
+  if (etag) opciones.onlyIf = { etagMatches: etag };
+  const r = await env.DATOS.put(ruta, JSON.stringify(datos), opciones);
+  return r ? { ok: true, status: 200, etag: r.etag } : { ok: false, status: 409 };
+}
+
+/* ----- Enlaces firmados para ver fotos y vídeos -----
+   Quien tiene sesión recibe un «pase» (fecha de caducidad + firma) con el que
+   la web arma las direcciones /f?r=<ruta>&h=<caducidad>&s=<firma>. Caduca a
+   los 1-2 días y cambia una vez al día, para que el móvil pueda guardar las
+   fotos en caché mientras tanto. */
+const RUTA_PRIVADA = /^img\/(galeria|perfiles)\/[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)?$/;
+async function firmaPase(env, h) {
+  const k = await crypto.subtle.importKey("raw", new TextEncoder().encode("pase:" + env.SECRETO), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  return b64u(new Uint8Array(await crypto.subtle.sign("HMAC", k, new TextEncoder().encode(String(h))))).slice(0, 32);
+}
+async function crearPase(env) {
+  const dia = 24 * 3600 * 1000;
+  const h = Math.floor(Date.now() / dia) * dia + 2 * dia;
+  return { h, s: await firmaPase(env, h) };
+}
+async function servirArchivo(request, env, cors) {
+  const u = new URL(request.url);
+  const ruta = u.searchParams.get("r") || "", h = Number(u.searchParams.get("h")), s = u.searchParams.get("s") || "";
+  const no = (estado) => new Response(null, { status: estado, headers: { "Access-Control-Allow-Origin": cors["Access-Control-Allow-Origin"], "Vary": "Origin", "Cache-Control": "no-store" } });
+  if (!env.SECRETO || !RUTA_PRIVADA.test(ruta) || ruta.includes("..") || !(h > Date.now()) || h > Date.now() + 3 * 24 * 3600 * 1000) return no(403);
+  if (!(await mismaClave(s, await firmaPase(env, h)))) return no(403);
+  const o = await env.DATOS.get(ruta, { range: request.headers, onlyIf: request.headers });
+  if (!o) return no(404);
+  const cab = new Headers({
+    "Access-Control-Allow-Origin": cors["Access-Control-Allow-Origin"], "Vary": "Origin",
+    "Access-Control-Expose-Headers": "Content-Length, Content-Range",
+    "Cache-Control": "private, max-age=" + Math.max(0, Math.floor((h - Date.now()) / 1000)),
+    "Accept-Ranges": "bytes", "ETag": o.httpEtag, "X-Content-Type-Options": "nosniff"
+  });
+  o.writeHttpMetadata(cab);
+  if (!("body" in o)) return new Response(null, { status: 304, headers: cab });
+  let estado = 200;
+  if (o.range && request.headers.has("Range")) {
+    const ini = o.range.offset ?? (o.size - o.range.suffix);
+    const largo = o.range.length ?? (o.size - ini);
+    cab.set("Content-Range", `bytes ${ini}-${ini + largo - 1}/${o.size}`);
+    estado = 206;
+  }
+  return new Response(request.method === "HEAD" ? null : o.body, { status: estado, headers: cab });
 }
 
 async function sha256(texto) {
@@ -200,7 +264,7 @@ const G_LIM = {
   titulo: 60, descripcion: 300, autor: 30, pie: 200, comentario: 500, lugar: 60,
   maxEventos: 200, maxFotosEvento: 400, maxComentarios: 300,
   foto: 1100000, mini: 220000,  // tamaño máximo en base64 (≈ 800 KB y 160 KB)
-  video: 36000000, duracion: 600 // vídeo: ≈ 27 MB en base64; duración en segundos
+  videoBytes: 27000000, duracion: 600 // vídeo: ≈ 27 MB; duración en segundos
 };
 const RUTA_GALERIA = "data/galeria.json";
 const MOMENTOS = ["mañana", "mediodía", "tarde", "noche"];
@@ -223,7 +287,7 @@ async function galeria(d, env, responder) {
 
   if (accion === "ver") {
     const { datos } = await leerGaleria(env);
-    return responder({ ok: true, galeria: datos });
+    return responder({ ok: true, galeria: datos, pase: await crearPase(env) });
   }
 
   const quien = (await sha256("galeria:" + s.i)).slice(0, 20);
@@ -280,8 +344,8 @@ async function galeria(d, env, responder) {
       if (datos.fotos.some(f => f.id === id)) return responder({ error: "Ese vídeo ya está en la galería" }, 400);
       if (!datos.eventos.some(e => e.id === d.evento)) { await deshacer(); return responder({ error: "Ese evento ya no existe" }, 404); }
     }
-    const existe = await gh(env, `${d.video}?ref=${encodeURIComponent(env.RAMA || "main")}`);
-    if (!existe.ok) return responder({ error: "El vídeo no llegó a guardarse; vuelve a intentarlo" }, 400);
+    const existe = await env.DATOS.head(d.video);
+    if (!existe) return responder({ error: "El vídeo no llegó a guardarse; vuelve a intentarlo" }, 400);
     const r1 = await subirArchivo(env, ruta, d.foto, `Galería: portada del vídeo ${id}`);
     const r2 = r1.ok ? await subirArchivo(env, mini, d.mini, `Galería: miniatura del vídeo ${id}`) : r1;
     if (!r2.ok) { await deshacer(); return responder({ error: "No se pudo guardar el vídeo (" + r2.status + ")" }, 502); }
@@ -520,10 +584,7 @@ async function modificarFrases(env, responder, mensaje, cambio, quien, completo)
     if (typeof r === "string") return responder({ error: r }, 400);
     const cuerpo = () => ({ ok: true, datos: completo ? datos : vistaFrases(datos, quien) });
     if (r && r.sinCambios) return responder(cuerpo());
-    const bytes = new TextEncoder().encode(JSON.stringify(datos, null, 1) + "\n");
-    let bin = "";
-    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
-    const w = await gh(env, RUTA_FRASES, { method: "PUT", body: JSON.stringify(Object.assign({ message: mensaje, content: btoa(bin), branch: env.RAMA || "main" }, sha ? { sha } : {})) });
+    const w = await escribirJSON(env, RUTA_FRASES, datos, sha);
     if (w.ok) return responder(cuerpo());
     if (w.status !== 409 && w.status !== 422) return responder({ error: "GitHub respondió " + w.status }, 502);
     await new Promise(ok => setTimeout(ok, 150 + Math.random() * 350));
@@ -532,30 +593,18 @@ async function modificarFrases(env, responder, mensaje, cambio, quien, completo)
 }
 
 async function leerFrases(env) {
-  const rama = encodeURIComponent(env.RAMA || "main");
-  const r = await gh(env, `${RUTA_FRASES}?ref=${rama}`);
-  if (r.status === 404) return { datos: { frases: [], propuestas: [] }, sha: null };
-  if (!r.ok) throw new Error("GitHub respondió " + r.status);
-  const j = await r.json();
-  let texto;
-  if (j.content && j.encoding === "base64") {
-    texto = new TextDecoder().decode(Uint8Array.from(atob(j.content.replace(/\s/g, "")), c => c.charCodeAt(0)));
-  } else {
-    const raw = await fetch(`https://api.github.com/repos/${env.REPO}/contents/${RUTA_FRASES}?ref=${rama}`, {
-      headers: { Authorization: "Bearer " + env.GITHUB_TOKEN, Accept: "application/vnd.github.raw", "User-Agent": "cucharillas-perfiles" }
-    });
-    texto = await raw.text();
-  }
-  const datos = JSON.parse(texto || "{}");
+  const { datos, etag } = await leerJSON(env, RUTA_FRASES);
   datos.frases = Array.isArray(datos.frases) ? datos.frases : [];
   datos.propuestas = Array.isArray(datos.propuestas) ? datos.propuestas : [];
-  return { datos, sha: j.sha };
+  return { datos, sha: etag };
 }
 
 // ----- Subir un vídeo -----
 // El móvil manda el vídeo en base64 como texto, con cabeceras X-Token, X-Evento y X-Tipo (mp4 o webm).
 // No se carga entero: se va pasando a GitHub según llega. Luego hay que llamar a "registrarVideo".
 async function subirVideo(request, env, responder) {
+  // El móvil manda el vídeo en bruto (binario), con cabeceras X-Token, X-Evento y X-Tipo (mp4 o webm).
+  // Va directo al almacén sin cargarlo entero en memoria. Luego hay que llamar a "registrarVideo".
   const s = await sesionValida(request.headers.get("X-Token"), env, true);
   if (s.error) return responder({ error: s.error, codigo: s.codigo }, s.estado);
   const evento = request.headers.get("X-Evento") || "";
@@ -563,8 +612,8 @@ async function subirVideo(request, env, responder) {
   const tipo = request.headers.get("X-Tipo");
   if (tipo !== "mp4" && tipo !== "webm") return responder({ error: "Solo se admiten vídeos MP4 o WebM" }, 400);
   const largo = parseInt(request.headers.get("Content-Length") || "", 10);
-  if (!largo || largo % 4 || !request.body) return responder({ error: "Vídeo no válido" }, 400);
-  if (largo > G_LIM.video) return responder({ error: "El vídeo es demasiado grande" }, 413);
+  if (!largo || largo < 16 || !request.body) return responder({ error: "Vídeo no válido" }, 400);
+  if (largo > G_LIM.videoBytes) return responder({ error: "El vídeo es demasiado grande" }, 413);
   {
     const { datos } = await leerGaleria(env);
     if (!datos.eventos.some(e => e.id === evento)) return responder({ error: "Ese evento ya no existe" }, 404);
@@ -572,46 +621,17 @@ async function subirVideo(request, env, responder) {
   }
   const id = aleatorioHex(10);
   const ruta = `img/galeria/${evento}/${id}.${tipo}`;
-  const enc = new TextEncoder();
-  const pre = enc.encode(`{"message":"Galería: vídeo ${id}","branch":${JSON.stringify(env.RAMA || "main")},"content":"`);
-  const suf = enc.encode(`"}`);
-  const { readable, writable } = new FixedLengthStream(pre.length + largo + suf.length);
-  let fallo = null, escritor = null;
-  const copiar = (async () => {
-    // Se miran los primeros bytes (que sea de verdad un vídeo); el resto pasa tal cual,
-    // sin código de por medio, para no gastar tiempo de CPU del Worker.
-    const lector = request.body.getReader();
-    let cabeza = new Uint8Array(0);
-    while (cabeza.length < 16) {
-      const { value, done } = await lector.read();
-      if (done) break;
-      const u = new Uint8Array(cabeza.length + value.length); u.set(cabeza); u.set(value, cabeza.length); cabeza = u;
-    }
-    lector.releaseLock();
-    if (cabeza.length < 16 || cabeza.indexOf(0x22) >= 0 || cabeza.indexOf(0x5c) >= 0) throw (fallo = "Vídeo no válido");
-    let b = "";
-    try { b = atob(String.fromCharCode.apply(null, cabeza.subarray(0, 16))); } catch (e) { throw (fallo = "Vídeo no válido"); }
-    const ok = tipo === "mp4" ? b.slice(4, 8) === "ftyp" : b.charCodeAt(0) === 0x1A && b.charCodeAt(1) === 0x45 && b.charCodeAt(2) === 0xDF && b.charCodeAt(3) === 0xA3;
-    if (!ok) throw (fallo = "Eso no parece un vídeo " + tipo.toUpperCase());
-    escritor = writable.getWriter();
-    await escritor.write(pre); await escritor.write(cabeza);
-    escritor.releaseLock(); escritor = null;
-    await request.body.pipeTo(writable, { preventClose: true });
-    escritor = writable.getWriter();
-    await escritor.write(suf);
-    await escritor.close();
-  })().catch(async (e) => {
-    fallo = fallo || "El vídeo llegó incompleto";
-    try { if (escritor) await escritor.abort(e); else await writable.abort(e); } catch (x) {}
-    try { await request.body.cancel(); } catch (x) {}
-  });
-  const peticion = fetch(`https://api.github.com/repos/${env.REPO}/contents/${ruta}`, {
-    method: "PUT", body: readable, duplex: "half",
-    headers: { Authorization: "Bearer " + env.GITHUB_TOKEN, Accept: "application/vnd.github+json", "Content-Type": "application/json", "User-Agent": "cucharillas-perfiles" }
-  }).then(r => r, e => null);
-  const [r] = await Promise.all([peticion, copiar]);
-  if (fallo) { if (r && r.ok) await borrarArchivo(env, ruta, `Galería: deshace vídeo ${id}`); return responder({ error: fallo }, 400); }
-  if (!r || !r.ok) return responder({ error: "No se pudo guardar el vídeo (" + (r ? r.status : "sin conexión") + ")" }, 502);
+  const { readable, writable } = new FixedLengthStream(largo);
+  const copia = request.body.pipeTo(writable).then(() => null, () => "El vídeo llegó incompleto");
+  let guardado = null;
+  try { guardado = await env.DATOS.put(ruta, readable, { httpMetadata: { contentType: "video/" + tipo } }); } catch (e) {}
+  const fallo = await copia;
+  if (fallo || !guardado) { await borrarArchivo(env, ruta); return responder({ error: fallo || "No se pudo guardar el vídeo" }, fallo ? 400 : 502); }
+  // Se miran los primeros bytes: que sea de verdad un vídeo
+  const cabeza = await env.DATOS.get(ruta, { range: { offset: 0, length: 16 } });
+  const b = cabeza ? new Uint8Array(await cabeza.arrayBuffer()) : new Uint8Array(0);
+  const ok = tipo === "mp4" ? String.fromCharCode(...b.slice(4, 8)) === "ftyp" : b[0] === 0x1A && b[1] === 0x45 && b[2] === 0xDF && b[3] === 0xA3;
+  if (!ok) { await borrarArchivo(env, ruta); return responder({ error: "Eso no parece un vídeo " + tipo.toUpperCase() }, 400); }
   return responder({ ok: true, id, video: ruta });
 }
 
@@ -634,34 +654,14 @@ async function modificarGaleria(env, responder, mensaje, cambio, extra) {
 }
 
 async function leerGaleria(env) {
-  const rama = encodeURIComponent(env.RAMA || "main");
-  const r = await gh(env, `${RUTA_GALERIA}?ref=${rama}`);
-  if (r.status === 404) return { datos: { eventos: [], fotos: [] }, sha: null };
-  if (!r.ok) throw new Error("GitHub respondió " + r.status);
-  const j = await r.json();
-  let texto;
-  if (j.content && j.encoding === "base64") {
-    texto = new TextDecoder().decode(Uint8Array.from(atob(j.content.replace(/\s/g, "")), c => c.charCodeAt(0)));
-  } else {
-    // Más de 1 MB: GitHub no manda el contenido, hay que pedirlo "en bruto"
-    const raw = await fetch(`https://api.github.com/repos/${env.REPO}/contents/${RUTA_GALERIA}?ref=${rama}`, {
-      headers: { Authorization: "Bearer " + env.GITHUB_TOKEN, Accept: "application/vnd.github.raw", "User-Agent": "cucharillas-perfiles" }
-    });
-    texto = await raw.text();
-  }
-  const datos = JSON.parse(texto || "{}");
+  const { datos, etag } = await leerJSON(env, RUTA_GALERIA);
   datos.eventos = Array.isArray(datos.eventos) ? datos.eventos : [];
   datos.fotos = Array.isArray(datos.fotos) ? datos.fotos : [];
-  return { datos, sha: j.sha };
+  return { datos, sha: etag };
 }
 
-async function escribirGaleria(env, datos, sha, mensaje) {
-  const bytes = new TextEncoder().encode(JSON.stringify(datos, null, 1) + "\n");
-  let bin = "";
-  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
-  const cuerpo = { message: mensaje, content: btoa(bin), branch: env.RAMA || "main" };
-  if (sha) cuerpo.sha = sha;
-  return gh(env, RUTA_GALERIA, { method: "PUT", body: JSON.stringify(cuerpo) });
+async function escribirGaleria(env, datos, sha) {
+  return escribirJSON(env, RUTA_GALERIA, datos, sha);
 }
 
 function recortar(v, max) {
@@ -762,7 +762,7 @@ async function cuentas(d, env, responder, ip) {
     const libres = perfiles.filter(p => !ocupados.has(p.id))
       .map(p => ({ id: p.id, nombre: p.nombre, emoji: p.emoji || "", color: p.color || "", foto: p.foto || "" }))
       .sort((a, b) => a.nombre.localeCompare(b.nombre, "es"));
-    return responder({ ok: true, libres });
+    return responder({ ok: true, libres, pase: await crearPase(env) });
   }
 
   if (accion === "entrar") {
@@ -880,6 +880,84 @@ async function anotarFallo(env, clave) {
     if (memoriaIntentos.size > 5000) memoriaIntentos.clear();
     memoriaIntentos.set(clave, r);
   }
+}
+
+/* =========================================================
+   DATOS PRIVADOS: lectura para usuarios y gestión para responsables
+   ========================================================= */
+const TIPOS_DATOS = { perfiles: "data/perfiles.json", galeria: RUTA_GALERIA, frases: RUTA_FRASES };
+// Lo que ve cualquier usuario de un perfil (sin las claves internas)
+const perfilPublico = ({ claveHash, dueno, ...resto }) => resto;
+
+async function servicioDatos(d, env, responder) {
+  const accion = String(d.accion || "");
+  if (accion === "ver") {
+    if (d.tipo !== "perfiles") return responder({ error: "Tipo no válido" }, 400);
+    const s = await sesionValida(d.token, env, false);
+    if (s.error) return responder({ error: s.error, codigo: s.codigo }, s.estado);
+    const { lista } = await leer(env);
+    return responder({ ok: true, datos: { perfiles: lista.map(perfilPublico) }, pase: await crearPase(env) });
+  }
+
+  // Mudanza desde el repositorio público (una vez): vale el token de un responsable
+  // o, si está configurada, la variable secreta CLAVE_MIGRACION
+  if (accion === "migrar") {
+    const vale = (env.CLAVE_MIGRACION && typeof d.clave === "string" && await mismaClave(d.clave, env.CLAVE_MIGRACION)) || await esResponsable(env, d.ghToken);
+    if (!vale) return responder({ error: "Solo para responsables", codigo: "admin" }, 403);
+    return migrar(d, env, responder);
+  }
+
+  if (!(await esResponsable(env, d.ghToken))) return responder({ error: "Solo para responsables", codigo: "admin" }, 403);
+  const ruta = TIPOS_DATOS[d.tipo];
+  if (accion === "adminLeer") {
+    if (!ruta) return responder({ error: "Tipo no válido" }, 400);
+    const { datos, etag } = await leerJSON(env, ruta);
+    return responder({ ok: true, datos, etag, pase: await crearPase(env) });
+  }
+  if (accion === "adminEscribir") {
+    if (!ruta || d.tipo === "frases") return responder({ error: "Tipo no válido" }, 400);
+    const datos = d.datos;
+    const valido = datos && typeof datos === "object" && (d.tipo === "perfiles" ? Array.isArray(datos.perfiles) : Array.isArray(datos.eventos) && Array.isArray(datos.fotos));
+    if (!valido) return responder({ error: "Datos no válidos" }, 400);
+    const w = await escribirJSON(env, ruta, datos, d.etag || null);
+    if (!w.ok) return responder({ error: "Alguien ha cambiado este archivo a la vez. Recarga la sección y vuelve a intentarlo.", codigo: "a-la-vez" }, 409);
+    return responder({ ok: true, etag: w.etag });
+  }
+  if (accion === "adminBorrarArchivos") {
+    const rutas = (Array.isArray(d.rutas) ? d.rutas : []).map(r => String(r || "").split("?")[0]).filter(r => RUTA_PRIVADA.test(r) && !r.includes("..")).slice(0, 1000);
+    if (rutas.length) await env.DATOS.delete(rutas);
+    return responder({ ok: true, borrados: rutas.length });
+  }
+  return responder({ error: "Acción no válida" }, 400);
+}
+
+// Copia al almacén privado las fotos y los JSON que había en el repositorio.
+// Va por tandas (máx. 40 archivos por llamada): se repite con "desde" = siguiente
+// hasta que responde fin: true. Los JSON solo se copian si el almacén aún no los tiene.
+async function migrar(d, env, responder) {
+  const rama = env.RAMA || "main";
+  const arbol = await fetch(`https://api.github.com/repos/${env.REPO}/git/trees/${encodeURIComponent(rama)}?recursive=1`, {
+    headers: { Authorization: "Bearer " + env.GITHUB_TOKEN, Accept: "application/vnd.github+json", "User-Agent": "cucharillas-perfiles" }
+  });
+  if (!arbol.ok) return responder({ error: "GitHub respondió " + arbol.status }, 502);
+  const j = await arbol.json();
+  const todos = (j.tree || []).filter(x => x.type === "blob" && (RUTA_PRIVADA.test(x.path) || Object.values(TIPOS_DATOS).includes(x.path)))
+    .map(x => x.path).sort();
+  const desde = Math.max(0, parseInt(d.desde, 10) || 0);
+  const tanda = todos.slice(desde, desde + 40);
+  const tipos = { jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", mp4: "video/mp4", webm: "video/webm", json: "application/json; charset=utf-8" };
+  let copiados = 0, saltados = 0;
+  for (const ruta of tanda) {
+    if (ruta.endsWith(".json") && await env.DATOS.head(ruta)) { saltados++; continue; }
+    const r = await fetch(`https://api.github.com/repos/${env.REPO}/contents/${ruta}?ref=${encodeURIComponent(rama)}`, {
+      headers: { Authorization: "Bearer " + env.GITHUB_TOKEN, Accept: "application/vnd.github.raw", "User-Agent": "cucharillas-perfiles" }
+    });
+    if (!r.ok) return responder({ error: `No se pudo leer ${ruta} (${r.status})`, desde }, 502);
+    await env.DATOS.put(ruta, await r.arrayBuffer(), { httpMetadata: { contentType: tipos[ruta.split(".").pop().toLowerCase()] || "application/octet-stream" } });
+    copiados++;
+  }
+  const siguiente = desde + tanda.length;
+  return responder({ ok: true, total: todos.length, copiados, saltados, siguiente, fin: siguiente >= todos.length });
 }
 
 const publica = (c) => ({ id: c.id, usuario: c.usuario, nombre: c.nombre, creado: c.creado, perfil: c.perfil || "" });

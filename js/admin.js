@@ -44,8 +44,21 @@
     return ruta;
   }
 
+  // Perfiles y galería son privados: viven en el almacén del Worker, no en GitHub
+  const PRIVADO = (tipo) => tipo === "perfiles" || tipo === "galeria";
+  async function servidorDatos(accion, datos = {}) {
+    let r;
+    try { r = await fetch(CONFIG.urlGaleria || CONFIG.urlPerfiles, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(Object.assign({ servicio: "datos", accion, ghToken: token }, datos)) }); }
+    catch (e) { throw new Error("Sin conexión. Inténtalo de nuevo"); }
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || j.error) { const e = new Error(j.error || "Error " + r.status); e.status = r.status === 403 ? 401 : r.status; throw e; }
+    App.Pase.guardar(j.pase);
+    return j;
+  }
+
   async function borrarArchivo(ruta, mensaje) {
     ruta = ruta.split("?")[0];
+    if (/^img\/(galeria|perfiles)\//.test(ruta)) { try { await servidorDatos("adminBorrarArchivos", { rutas: [ruta] }); } catch (e) { console.warn(e); } return; }
     try {
       const r = await gh(`/contents/${ruta}?ref=${encodeURIComponent(G.rama)}`);
       await gh(`/contents/${ruta}`, { method: "DELETE", body: JSON.stringify({ message: mensaje, sha: r.sha, branch: G.rama }) });
@@ -56,6 +69,11 @@
   const vacioDe = (tipo) => tipo === "perfiles" ? { perfiles: [] } : tipo === "galeria" ? { eventos: [], fotos: [] } : { entradas: [] };
 
   async function leer(tipo) {
+    if (PRIVADO(tipo)) {
+      const j = await servidorDatos("adminLeer", { tipo });
+      cache[tipo] = { datos: Object.assign(vacioDe(tipo), j.datos || {}), sha: j.etag || null };
+      return cache[tipo];
+    }
     try {
       const r = await gh(`/contents/${archivoDe(tipo)}?ref=${encodeURIComponent(G.rama)}`);
       let texto = r.content ? deBase64(r.content) : "";
@@ -75,6 +93,11 @@
 
   async function escribir(tipo, mensaje) {
     const c = cache[tipo];
+    if (PRIVADO(tipo)) {
+      try { const j = await servidorDatos("adminEscribir", { tipo, datos: c.datos, etag: c.sha }); c.sha = j.etag; }
+      catch (e) { if (e.status === 409) throw new Error("Alguien ha cambiado este archivo a la vez. Recarga la sección y vuelve a intentarlo."); throw e; }
+      return;
+    }
     const cuerpo = { message: mensaje, content: aBase64(JSON.stringify(c.datos, null, 2) + "\n"), branch: G.rama };
     if (c.sha) cuerpo.sha = c.sha;
     try {
@@ -342,7 +365,7 @@
   // Los chicos escriben en la galería a la vez que el admin, así que cada cambio
   // se aplica sobre la versión más reciente y se reintenta si hay choque.
   const MOMENTOS_G = { "mañana": "🌅 Mañana", "mediodía": "☀️ Mediodía", "tarde": "🌇 Tarde", "noche": "🌙 Noche" };
-  const urlFotoG = (ruta) => `https://raw.githubusercontent.com/${G.usuario}/${G.repo}/${G.rama}/${ruta}`;
+  const urlFotoG = (ruta) => App.urlPrivada(ruta);
   let albumAbierto = "";
 
   async function cambiarGaleria(cambio, mensaje) {
@@ -390,7 +413,7 @@
           <div class="detalle">${[e.fecha ? App.fechaCorta(e.fecha) : "", `${fotos.length} foto${fotos.length === 1 ? "" : "s"}`, `${coms} comentario${coms === 1 ? "" : "s"}`, e.autor ? "creado por " + escapar(e.autor) : ""].filter(Boolean).join(" · ")}</div></div>
           <span class="flecha">${ICONOS.flecha}</span></div>`;
       }).join("")}
-      <button class="boton suave ancho" id="recargar" style="margin-top:8px">Recargar desde GitHub</button>`;
+      <button class="boton suave ancho" id="recargar" style="margin-top:8px">Recargar</button>`;
     document.getElementById("recargar").onclick = () => pintarSeccion(true);
     zona.querySelectorAll("[data-album]").forEach(el => el.onclick = () => { albumAbierto = el.dataset.album; pintarGaleria(zona); window.scrollTo(0, 0); });
     document.getElementById("ga-crear").onclick = (ev) => {
@@ -416,7 +439,7 @@
   const DIAS_G = ["domingo", "lunes", "martes", "miércoles", "jueves", "viernes", "sábado"];
   const diaLargoG = (iso) => { const d = App.aFecha(iso); return d ? `${DIAS_G[d.getDay()]} ${d.getDate()} de ${App.MESES[d.getMonth()]}` : ""; };
   // Miniatura: primero desde la web; si aún no está publicada, desde GitHub
-  const imgFoto = (ruta, extra = "") => `<img src="${escapar(ruta)}" data-raw="${escapar(urlFotoG(ruta))}" onerror="if(!this.dataset.r){this.dataset.r=1;this.src=this.dataset.raw}" ${extra}>`;
+  const imgFoto = (ruta, extra = "") => `<img src="${escapar(urlFotoG(ruta))}" ${extra}>`;
   function gruposFotos(fotos) {
     const out = []; let clave = null;
     for (const f of fotos) {
@@ -715,7 +738,7 @@
     }
     const orden = [...lista].sort((a, b) => a.nombre.localeCompare(b.nombre, "es"));
     let nombresPerfil = {};
-    try { (await App.cargar("perfiles")).perfiles.forEach(p => { nombresPerfil[p.id] = p.nombre; }); } catch (e) {}
+    try { (cache.perfiles || await leer("perfiles")).datos.perfiles.forEach(p => { nombresPerfil[p.id] = p.nombre; }); } catch (e) {}
     zona.innerHTML = `
       <div class="aviso info">Para registrarse hace falta el <b>código del grupo</b> (variable <b>CODIGO_GRUPO</b> en Cloudflare). Si alguien olvida su contraseña, ponle una nueva aquí y díselo; podrá cambiarla luego.</div>
       <h3 class="titulo-grupo">${orden.length} cuenta${orden.length === 1 ? "" : "s"}</h3>
