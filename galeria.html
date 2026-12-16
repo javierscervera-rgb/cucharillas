@@ -12,9 +12,9 @@
   <link rel="manifest" href="manifest.json">
   <link rel="apple-touch-icon" href="img/apple-touch-icon.png">
   <link rel="icon" href="img/icono-192.png">
-  <link rel="stylesheet" href="css/estilos.css?v=25">
-  <script src="js/config.js?v=25"></script>
-  <script src="js/app.js?v=25"></script>
+  <link rel="stylesheet" href="css/estilos.css?v=26">
+  <script src="js/config.js?v=26"></script>
+  <script src="js/app.js?v=26"></script>
   <style>
     :root { --rojo-like: #E5484D; }
     .oculto { display: none !important; }
@@ -373,8 +373,6 @@
   const $ = (id) => document.getElementById(id);
   const app = $("app");
   const URL_SERVIDOR = CONFIG.urlGaleria || CONFIG.urlPerfiles;
-  const GH = CONFIG.github;
-  const BASE_FOTOS = `https://raw.githubusercontent.com/${GH.usuario}/${GH.repo}/${GH.rama}/`;
 
   const K = { vista: "cucharillas_galeria_vista", cache: "cucharillas_galeria_cache" };
   const leerLS = (k) => { try { return localStorage.getItem(k) || ""; } catch (e) { return ""; } };
@@ -446,6 +444,7 @@
       throw e;
     }
     if (j.galeria) guardarGaleria(j.galeria);
+    App.Pase.guardar(j.pase);
     return j;
   }
   function trasError(e) {
@@ -455,11 +454,10 @@
   }
 
   // ---------- Utilidades ----------
-  const urlFoto = (ruta) => BASE_FOTOS + String(ruta || "").split("/").map(encodeURIComponent).join("/");
-  // Las fotos se piden a la propia web (servidor preparado para imágenes). Si aún no
-  // está publicada (recién subida), se pide a GitHub; si falla, se reintenta.
-  // Solo se muestran cuando están completas, para que nunca se vean a medio cargar.
-  const imgAttrs = (ruta, extra = "") => `src="${escapar(String(ruta || "").split("/").map(encodeURIComponent).join("/"))}" data-raw="${escapar(urlFoto(ruta))}" decoding="async" onload="this.classList.add('cargada')" onerror="fotoFallo(this)" ${extra}`;
+  // Las fotos son privadas: las entrega el servidor con un enlace firmado que caduca.
+  // Si una falla, se reintenta; solo se muestran cuando están completas.
+  const urlFoto = (ruta) => App.urlPrivada(ruta);
+  const imgAttrs = (ruta, extra = "") => `src="${escapar(urlFoto(ruta))}" data-raw="${escapar(urlFoto(ruta))}" decoding="async" onload="this.classList.add('cargada')" onerror="fotoFallo(this)" ${extra}`;
   window.fotoFallo = (img) => {
     const n = +(img.dataset.intento || 0);
     img.dataset.intento = n + 1;
@@ -467,7 +465,7 @@
     else if (n < 3) setTimeout(() => { img.src = img.dataset.raw + (img.dataset.raw.includes("?") ? "&" : "?") + "r=" + Date.now(); }, 800 * n);
     else img.classList.add("cargada", "fallida");
   };
-  const rutaLocal = (ruta) => String(ruta || "").split("/").map(encodeURIComponent).join("/");
+  const rutaLocal = (ruta) => urlFoto(ruta);
   window.videoFallo = (v) => {
     if (v.dataset.intento) return;
     v.dataset.intento = "1";
@@ -1205,8 +1203,7 @@
         if (blob.size > MAX_VIDEO * 1.1) throw new Error("Sigue siendo demasiado grande. Prueba con uno más corto");
       }
       estado("Subiendo… 0%", 0.6);
-      const b64 = await aBase64(blob);
-      const r = await enviarVideo(e, b64, tipo, (p) => estado(`Subiendo… ${Math.round(p * 100)}%`, 0.6 + p * 0.38));
+      const r = await enviarVideo(e, blob, tipo, (p) => estado(`Subiendo… ${Math.round(p * 100)}%`, 0.6 + p * 0.38));
       estado("Guardando…", 0.98);
       await servidor("registrarVideo", Object.assign({ evento: e.id, video: r.video, foto: portada.b64, mini: mini.b64, ancho: portada.ancho, alto: portada.alto, duracion: dur, titulo: x.titulo, pie: x.pie }, datos));
     } finally {
@@ -1308,21 +1305,13 @@
     if (audio) audio.close().catch(() => {});
     return new Blob(trozos, { type: mime.split(";")[0] });
   }
-  function aBase64(blob) {
-    return new Promise((ok, mal) => {
-      const r = new FileReader();
-      r.onload = () => ok(String(r.result).split(",")[1] || "");
-      r.onerror = () => mal(new Error("No se pudo leer el vídeo"));
-      r.readAsDataURL(blob);
-    });
-  }
-  // El vídeo va aparte (es grande): en bruto, con barra de progreso
-  function enviarVideo(e, b64, tipo, progreso) {
+  // El vídeo va aparte (es grande): en bruto (binario), con barra de progreso
+  function enviarVideo(e, blob, tipo, progreso) {
     return new Promise((ok, mal) => {
       if (!URL_SERVIDOR) return mal(Object.assign(new Error("La galería todavía no está activada"), { codigo: "sin-activar" }));
       const x = new XMLHttpRequest();
       x.open("POST", URL_SERVIDOR);
-      x.setRequestHeader("Content-Type", "text/plain");
+      x.setRequestHeader("Content-Type", "video/" + tipo);
       x.setRequestHeader("X-Galeria", "video");
       x.setRequestHeader("X-Token", sesion.token);
       x.setRequestHeader("X-Evento", e.id);
@@ -1334,7 +1323,7 @@
         mal(Object.assign(new Error(j.error || (x.status === 413 ? "El vídeo es demasiado grande" : "Error " + x.status)), { codigo: j.codigo || "" }));
       };
       x.onerror = () => mal(new Error("Se cortó la conexión. Inténtalo de nuevo con wifi"));
-      x.send(b64);
+      x.send(blob);
     });
   }
 

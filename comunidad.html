@@ -11,9 +11,9 @@
   <link rel="manifest" href="manifest.json">
   <link rel="apple-touch-icon" href="img/apple-touch-icon.png">
   <link rel="icon" href="img/icono-192.png">
-  <link rel="stylesheet" href="css/estilos.css?v=25">
-  <script src="js/config.js?v=25"></script>
-  <script src="js/app.js?v=25"></script>
+  <link rel="stylesheet" href="css/estilos.css?v=26">
+  <script src="js/config.js?v=26"></script>
+  <script src="js/app.js?v=26"></script>
 </head>
 <body data-pagina="comunidad">
   <main class="contenedor">
@@ -156,7 +156,7 @@
           <label class="campo" for="f-int">Reza por mí <small>(opcional)</small></label>
           <textarea id="f-int" maxlength="200" style="min-height:80px" placeholder="Una intención por la que quieres que recemos">${App.escapar(yo.intencion || "")}</textarea>
         </div>
-        <div class="aviso">Tu perfil lo podrá ver cualquiera que tenga el enlace de la app. No pongas apellidos, teléfono, dirección ni redes sociales. Si subes foto, que sea una en la que salgas tú solo.</div>
+        <div class="aviso">Tu perfil solo lo ven quienes tienen cuenta en la app. Aun así, no pongas apellidos, teléfono, dirección ni redes sociales. Si subes foto, que sea una en la que salgas tú solo.</div>
         <button class="boton ancho" id="enviar">${CONFIG.urlPerfiles ? "Guardar y enviar" : "Guardar en mi móvil"}</button>
         ${yo.enviado && CONFIG.urlPerfiles ? `<button class="boton peligro ancho" id="retirar" style="margin-top:10px">Retirar mi perfil del grupo</button>` : ""}`;
 
