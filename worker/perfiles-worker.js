@@ -16,6 +16,11 @@
      CODIGO_GRUPO     (tipo "Secret")  código que hay que poner para registrarse
      SECRETO          (tipo "Secret")  texto largo y aleatorio: cifra las cuentas y firma
                       las sesiones. Si se cambia, todas las cuentas dejan de valer.
+
+   Recomendado (Settings → Bindings → KV namespace):
+     INTENTOS         espacio KV para contar los intentos fallidos al entrar o al poner
+                      el código del grupo. Sin él, el límite solo vale dentro de cada
+                      copia del Worker y es mucho más fácil de saltar.
    ========================================================= */
 
 const MAX_PERFILES = 300;
@@ -50,7 +55,8 @@ export default {
 
     // Cuentas de usuario (registro y acceso a la web)
     if (datos && datos.servicio === "cuentas") {
-      try { return await cuentas(datos, env, responder); }
+      const ip = request.headers.get("CF-Connecting-IP") || "";
+      try { return await cuentas(datos, env, responder, ip); }
       catch (e) { return responder({ error: "Error en el servidor: " + (e && e.message || e) }, 500); }
     }
 
@@ -70,6 +76,12 @@ export default {
     if (!/^[a-f0-9]{12}$/.test(id || "") || !/^[a-f0-9]{32}$/.test(clave || "")) return responder({ error: "Identificación no válida" }, 400);
     if (accion !== "guardar" && accion !== "borrar") return responder({ error: "Acción no válida" }, 400);
 
+    // Hace falta haber entrado con una cuenta (y que siga existiendo)
+    const s = await sesionValida(datos.token, env, true);
+    if (s.error) return responder({ error: s.error, codigo: s.codigo }, s.estado);
+    // Huella de la cuenta: cada cuenta solo puede tener un perfil
+    const dueno = (await sha256("perfil:" + s.i)).slice(0, 20);
+
     const claveHash = await sha256(clave);
     const rutaFoto = `img/perfiles/${id}.jpg`;
 
@@ -84,6 +96,7 @@ export default {
       const previo = lista.find(p => p.id === id);
       if (previo && previo.claveHash !== claveHash) return responder({ error: "Este perfil pertenece a otro móvil" }, 403);
       if (!previo && accion === "guardar" && lista.length >= MAX_PERFILES) return responder({ error: "Se ha alcanzado el máximo de perfiles" }, 400);
+      if (!previo && accion === "guardar" && lista.some(p => p.dueno === dueno)) return responder({ error: "Tu cuenta ya tiene un perfil" }, 409);
     }
 
     let nuevaFoto = null; // null = no cambia
@@ -102,6 +115,7 @@ export default {
       const { lista, sha } = await leer(env);
       const i = lista.findIndex(p => p.id === id);
       if (i >= 0 && lista[i].claveHash !== claveHash) return responder({ error: "Este perfil pertenece a otro móvil" }, 403);
+      if (i < 0 && accion === "guardar" && lista.some(p => p.dueno === dueno)) return responder({ error: "Tu cuenta ya tiene un perfil" }, 409);
 
       if (accion === "borrar") {
         if (i < 0) return responder({ ok: true });
@@ -116,7 +130,7 @@ export default {
 
         // Se publica directamente (aprobación automática). Un responsable puede ocultarlo desde el panel.
         const fotoFinal = nuevaFoto !== null ? nuevaFoto : (i >= 0 ? lista[i].foto || "" : "");
-        const nuevo = Object.assign({ id }, limpio, { foto: fotoFinal, aprobado: true, actualizado: new Date().toISOString(), claveHash });
+        const nuevo = Object.assign({ id }, limpio, { foto: fotoFinal, aprobado: true, actualizado: new Date().toISOString(), claveHash, dueno });
         if (i >= 0) lista[i] = nuevo; else lista.push(nuevo);
       }
 
@@ -681,15 +695,22 @@ const RUTA_CUENTAS = "data/cuentas.enc";
 const DURACION_SESION = 400 * 24 * 3600 * 1000;   // ~13 meses
 const MAX_CUENTAS = 500;
 
-async function cuentas(d, env, responder) {
+async function cuentas(d, env, responder, ip) {
   if (!env.SECRETO || !env.CODIGO_GRUPO) return responder({ error: "El registro todavía no está activado en el servidor", codigo: "sin-activar" }, 503);
   const accion = d.accion;
   const hashOk = (h) => /^[a-f0-9]{64}$/.test(h || "");
   const normal = (u) => String(u || "").trim().toLowerCase();
   const usuarioOk = (u) => /^[a-z0-9._-]{3,20}$/.test(u);
 
+  // Código del grupo, con límite de intentos fallidos por dirección IP
+  const codigoOk = async () => {
+    if (await bloqueado(env, "codigo:" + ip)) return responder(DEMASIADOS, 429);
+    if (await mismaClave(String(d.codigo || "").trim(), String(env.CODIGO_GRUPO).trim())) return null;
+    await anotarFallo(env, "codigo:" + ip);
+    return responder({ error: "El código del grupo no es correcto", codigo: "codigo" }, 403);
+  };
   if (accion === "registrar") {
-    if (!(await mismaClave(String(d.codigo || "").trim(), String(env.CODIGO_GRUPO).trim()))) return responder({ error: "El código del grupo no es correcto", codigo: "codigo" }, 403);
+    { const no = await codigoOk(); if (no) return no; }
     const usuario = normal(d.usuario), nombre = recortar(d.nombre, 30);
     if (!usuarioOk(usuario)) return responder({ error: "El usuario debe tener de 3 a 20 letras o números (sin espacios ni tildes)" }, 400);
     if (!nombre) return responder({ error: "Falta tu nombre" }, 400);
@@ -735,7 +756,7 @@ async function cuentas(d, env, responder) {
   // Paso previo al registro: con el código del grupo, lista de quienes ya
   // tienen perfil subido y todavía no se han registrado
   if (accion === "libres") {
-    if (!(await mismaClave(String(d.codigo || "").trim(), String(env.CODIGO_GRUPO).trim()))) return responder({ error: "El código del grupo no es correcto", codigo: "codigo" }, 403);
+    { const no = await codigoOk(); if (no) return no; }
     const [{ lista: perfiles }, { lista: ctas }] = await Promise.all([leer(env), leerCuentas(env)]);
     const ocupados = new Set(ctas.map(c => c.perfil).filter(Boolean));
     const libres = perfiles.filter(p => !ocupados.has(p.id))
@@ -747,11 +768,16 @@ async function cuentas(d, env, responder) {
   if (accion === "entrar") {
     const usuario = normal(d.usuario);
     if (!usuarioOk(usuario) || !hashOk(d.hash)) return responder({ error: "Usuario o contraseña incorrectos", codigo: "credenciales" }, 401);
+    // Límite de intentos fallidos por dirección IP y por usuario
+    if (await bloqueado(env, "entrar:" + ip) || await bloqueado(env, "usuario:" + usuario)) return responder(DEMASIADOS, 429);
     const { lista } = await leerCuentas(env);
     const c = lista.find(x => x.usuario === usuario);
     // Se calcula igual exista o no, para no dar pistas por el tiempo de respuesta
     const calculado = await sha256((c ? c.sal : "0".repeat(32)) + d.hash);
-    if (!c || !(await mismaClave(calculado, c.hash))) return responder({ error: "Usuario o contraseña incorrectos", codigo: "credenciales" }, 401);
+    if (!c || !(await mismaClave(calculado, c.hash))) {
+      await Promise.all([anotarFallo(env, "entrar:" + ip), anotarFallo(env, "usuario:" + usuario)]);
+      return responder({ error: "Usuario o contraseña incorrectos", codigo: "credenciales" }, 401);
+    }
     return responder({ ok: true, token: await firmarSesion(env, c), cuenta: publica(c), perfil: c.perfil && c.perfilClave ? { id: c.perfil, clave: c.perfilClave } : null });
   }
 
@@ -759,14 +785,16 @@ async function cuentas(d, env, responder) {
     const s = await sesionValida(d.token, env, true);
     if (s.error) return responder({ error: s.error, codigo: s.codigo }, s.estado);
     if (!hashOk(d.hash) || !hashOk(d.nuevo)) return responder({ error: "Contraseña no válida" }, 400);
-    let nueva = null;
+    if (await bloqueado(env, "cambiar:" + s.i)) return responder(DEMASIADOS, 429);
+    let nueva = null, fallo = false;
     const r = await modificarCuentas(env, `Cuentas: cambio de contraseña`, async (lista) => {
       const c = lista.find(x => x.id === s.i);
       if (!c) return "Tu cuenta ya no existe";
-      if (!(await mismaClave(await sha256(c.sal + d.hash), c.hash))) return "La contraseña actual no es correcta";
+      if (!(await mismaClave(await sha256(c.sal + d.hash), c.hash))) { fallo = true; return "La contraseña actual no es correcta"; }
       c.sal = aleatorioHex(16); c.hash = await sha256(c.sal + d.nuevo); c.v = (c.v || 1) + 1;
       nueva = c;
     });
+    if (fallo) await anotarFallo(env, "cambiar:" + s.i);
     if (r.error) return responder({ error: r.error }, r.estado);
     return responder({ ok: true, token: await firmarSesion(env, nueva), cuenta: publica(nueva) });
   }
@@ -822,6 +850,36 @@ async function cuentas(d, env, responder) {
     }
   }
   return responder({ error: "Acción no válida" }, 400);
+}
+
+/* ----- Límite de intentos fallidos -----
+   Tras INTENTOS_MAX fallos en INTENTOS_VENTANA segundos (por IP o por usuario),
+   se rechaza durante el resto de la ventana. Se guarda en el KV "INTENTOS" si
+   está configurado; si no, en la memoria de cada copia del Worker. */
+const INTENTOS_MAX = 10;
+const INTENTOS_VENTANA = 15 * 60;
+const DEMASIADOS = { error: "Demasiados intentos fallidos. Espera 15 minutos y vuelve a probar", codigo: "intentos" };
+const memoriaIntentos = new Map();
+async function leerIntentos(env, clave) {
+  const ahora = Date.now();
+  let r = null;
+  if (env.INTENTOS) { try { r = await env.INTENTOS.get("i:" + clave, "json"); } catch (e) {} }
+  else r = memoriaIntentos.get(clave) || null;
+  return r && r.hasta > ahora ? r : { n: 0, hasta: ahora + INTENTOS_VENTANA * 1000 };
+}
+async function bloqueado(env, clave) {
+  return (await leerIntentos(env, clave)).n >= INTENTOS_MAX;
+}
+async function anotarFallo(env, clave) {
+  const r = await leerIntentos(env, clave);
+  r.n++;
+  if (env.INTENTOS) {
+    const ttl = Math.max(60, Math.ceil((r.hasta - Date.now()) / 1000));
+    try { await env.INTENTOS.put("i:" + clave, JSON.stringify(r), { expirationTtl: ttl }); } catch (e) {}
+  } else {
+    if (memoriaIntentos.size > 5000) memoriaIntentos.clear();
+    memoriaIntentos.set(clave, r);
+  }
 }
 
 const publica = (c) => ({ id: c.id, usuario: c.usuario, nombre: c.nombre, creado: c.creado, perfil: c.perfil || "" });
