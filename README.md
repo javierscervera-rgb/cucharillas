@@ -49,7 +49,7 @@ Los chicos no tienen cuenta de GitHub, así que sus perfiles pasan por un peque�
    - `ORIGEN_PERMITIDO`: la dirección de la app, por ejemplo `https://cucharillas.es` (puedes poner varias separadas por comas)
 4. Copia la dirección del Worker (`https://cucharillas-perfiles.xxx.workers.dev`) y ponla en `urlPerfiles` dentro de `js/config.js`.
 
-Cada perfil nuevo o modificado queda **pendiente** hasta que un responsable lo aprueba en *admin → Perfiles*.
+Para enviar un perfil hay que haber entrado con una cuenta, y cada cuenta solo puede tener un perfil. El perfil se publica al momento; un responsable puede ocultarlo o borrarlo en *admin → Perfiles*.
 
 ### 5 bis. Activar el registro y la Galería de fotos
 Para usar la web hay que **registrarse** (nombre, usuario, contraseña y el **código del grupo**). La galería y el registro usan el mismo Worker que los perfiles.
@@ -57,7 +57,8 @@ Para usar la web hay que **registrarse** (nombre, usuario, contraseña y el **c�
 2. *Settings → Variables and Secrets* → *Add*, ambas de tipo **Secret**:
    - `CODIGO_GRUPO`: el código que daréis al grupo para registrarse.
    - `SECRETO`: un texto largo y aleatorio (40 caracteres o más). Cifra las cuentas y firma las sesiones. **No lo cambies después**: si cambia, todas las cuentas dejan de valer.
-3. *Deploy*. Ya se puede entrar en la web y registrarse.
+3. **Límite de intentos (recomendado)**: *Storage & Databases → KV → Create* un espacio llamado `cucharillas-intentos`. Después, en el Worker, *Settings → Bindings → Add → KV namespace*, con nombre de variable `INTENTOS` y ese espacio. Tras 10 fallos en 15 minutos (código del grupo o contraseña, por dirección IP y por usuario) el Worker deja de aceptar intentos durante el resto de esos 15 minutos. Sin este paso el límite también funciona, pero solo dentro de cada copia del Worker y es más fácil de saltar.
+4. *Deploy*. Ya se puede entrar en la web y registrarse.
 
 - **Cuentas**: se guardan cifradas en `data/cuentas.enc`; solo el Worker puede leerlas. Las contraseñas no se guardan nunca tal cual.
 - **Registro en tres pasos**: 1) código del grupo; 2) «¿Quién eres?»: lista de quienes ya tienen perfil en *Todos por todos* y aún no se han registrado (quien se elige recupera su perfil y desaparece de la lista; si no está, «No estoy en la lista»); 3) usuario y contraseña. Al entrar desde cualquier móvil, el perfil recuperado vuelve a quedar editable. Si alguien elige a quien no es, *admin → Usuarios → Desvincular perfil*.

@@ -215,12 +215,13 @@
         try {
           const r = await fetch(CONFIG.urlPerfiles, {
             method: "POST", headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ accion: "guardar", id: yo.id, clave: yo.clave,
+            body: JSON.stringify({ accion: "guardar", id: yo.id, clave: yo.clave, token: (App.Sesion.obtener() || {}).token,
               perfil: { nombre: yo.nombre, emoji: yo.emoji, color: yo.color, sobreMi: yo.sobreMi, gustos: yo.gustos, intencion: yo.intencion, cumple: yo.cumple || "" },
               foto: yo.fotoCambiada && yo.foto ? yo.foto.split(",")[1] : undefined,
               quitarFoto: yo.fotoQuitada || undefined })
           });
           const res = await r.json().catch(() => ({}));
+          if (res.codigo === "sesion") return App.Sesion.pedir();
           if (!r.ok) throw new Error(res.error || "Error " + r.status);
           yo.enviado = true; yo.fotoCambiada = false; yo.fotoQuitada = false; guardarYo(yo);
           App.aviso("¡Enviado! Gracias");
@@ -235,8 +236,10 @@
         if (!confirm("¿Quitar tu perfil del grupo? Seguirá guardado en tu móvil.")) return;
         try {
           const r = await fetch(CONFIG.urlPerfiles, { method: "POST", headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ accion: "borrar", id: yo.id, clave: yo.clave }) });
-          if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.status);
+            body: JSON.stringify({ accion: "borrar", id: yo.id, clave: yo.clave, token: (App.Sesion.obtener() || {}).token }) });
+          const res = await r.json().catch(() => ({}));
+          if (res.codigo === "sesion") return App.Sesion.pedir();
+          if (!r.ok) throw new Error(res.error || r.status);
           yo.enviado = false; guardarYo(yo); App.aviso("Perfil retirado");
           pintarYo();
         } catch (e) { App.aviso("No se pudo retirar: " + e.message); }
