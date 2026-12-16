@@ -57,6 +57,23 @@
     } catch (e) {}
   }
 
+  // ---------- Fotos privadas ----------
+  // Las fotos de la galería y de los perfiles no están en la web pública: las
+  // entrega el servidor a quien tiene un «pase» firmado (caduca en 1-2 días).
+  const CLAVE_PASE = "cucharillas_pase";
+  const Pase = {
+    leer() { try { const p = JSON.parse(localStorage.getItem(CLAVE_PASE) || "null"); return p && p.h > Date.now() ? p : null; } catch (e) { return null; } },
+    guardar(p) { if (p && p.h && p.s) try { localStorage.setItem(CLAVE_PASE, JSON.stringify({ h: p.h, s: p.s })); } catch (e) {} }
+  };
+  const servidor = () => CONFIG.urlGaleria || CONFIG.urlPerfiles;
+  function urlPrivada(ruta) {
+    ruta = String(ruta || "");
+    if (!/^img\/(galeria|perfiles)\//.test(ruta)) return ruta;
+    const [r, q] = ruta.split("?"), p = Pase.leer();
+    if (!p) return "";
+    return `${servidor()}/f?r=${encodeURIComponent(r)}&h=${p.h}&s=${encodeURIComponent(p.s)}${q ? "&" + q : ""}`;
+  }
+
   // Llamada al servidor de cuentas
   async function servidorCuentas(accion, datos = {}) {
     const url = CONFIG.urlGaleria || CONFIG.urlPerfiles;
@@ -65,6 +82,7 @@
     catch (e) { throw new Error("Sin conexión. Inténtalo de nuevo"); }
     const j = await r.json().catch(() => ({}));
     if (!r.ok || j.error) throw Object.assign(new Error(j.error || "Error " + r.status), { codigo: j.codigo || (r.status === 400 && /Identificación/.test(j.error || "") ? "sin-activar" : "") });
+    Pase.guardar(j.pase);
     return j;
   }
 
@@ -195,13 +213,28 @@
   }
 
   // ---------- Carga de contenidos ----------
+  const PRIVADOS = { perfiles: { servicio: "datos", tipo: "perfiles" }, galeria: { servicio: "galeria" }, frases: { servicio: "frases" } };
   async function cargar(tipo) {
     const archivo = CONFIG.esquemas[tipo] ? CONFIG.esquemas[tipo].archivo : `data/${tipo}.json`;
     const clave = "cucharillas_cache_" + tipo;
     try {
-      const r = await fetch(archivo + "?t=" + Date.now(), { cache: "no-store" });
-      if (!r.ok) throw new Error(r.status);
-      const datos = await r.json();
+      let datos;
+      if (PRIVADOS[tipo]) {
+        // Perfiles, galería y frases son privados: los da el servidor a quien ha entrado
+        const s = Sesion.obtener();
+        if (!s) throw new Error("sin sesión");
+        const r = await fetch(servidor(), { method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(Object.assign({ token: s.token, accion: "ver" }, PRIVADOS[tipo])) });
+        const j = await r.json().catch(() => ({}));
+        if (j.codigo === "sesion") { Sesion.pedir(); throw new Error("sesión"); }
+        datos = tipo === "galeria" ? j.galeria : j.datos;
+        if (!r.ok || !datos) throw new Error(r.status);
+        Pase.guardar(j.pase);
+      } else {
+        const r = await fetch(archivo + "?t=" + Date.now(), { cache: "no-store" });
+        if (!r.ok) throw new Error(r.status);
+        datos = await r.json();
+      }
       try { localStorage.setItem(clave, JSON.stringify(datos)); } catch (e) {}
       return datos;
     } catch (e) {
@@ -256,7 +289,7 @@
   function avatar(p, tam) {
     const estilo = `background:${escapar(p.color || "#E8F4FD")}${tam ? `;width:${tam}px;height:${tam}px;font-size:${tam / 2}px` : ""}`;
     return p.foto
-      ? `<div class="avatar" style="${estilo}"><img src="${escapar(p.foto)}" alt=""></div>`
+      ? `<div class="avatar" style="${estilo}"><img src="${escapar(urlPrivada(p.foto))}" alt=""></div>`
       : `<div class="avatar" style="${estilo}">${escapar(p.emoji || "🙂")}</div>`;
   }
 
@@ -489,5 +522,5 @@
     if (!["admin", "entrar"].includes(document.body.dataset.pagina) && Sesion.obtener()) Novedades.iniciar(document.body.dataset.pagina);
   });
 
-  window.App = { Novedades, Sesion, hashClave, servidorCuentas, recuperarPerfil, RAIZ_APP, ICONOS, MARCA, escapar, formatear, fechaLarga, fechaCorta, aFecha, hoy, semanaActual, cargar, ordenarPorFecha, Notas, Estados, cajaNota, redimensionar, avatar, irAlAncla, horaRelativa, aviso, parametro, MESES };
+  window.App = { Novedades, Sesion, Pase, urlPrivada, hashClave, servidorCuentas, recuperarPerfil, RAIZ_APP, ICONOS, MARCA, escapar, formatear, fechaLarga, fechaCorta, aFecha, hoy, semanaActual, cargar, ordenarPorFecha, Notas, Estados, cajaNota, redimensionar, avatar, irAlAncla, horaRelativa, aviso, parametro, MESES };
 })();
