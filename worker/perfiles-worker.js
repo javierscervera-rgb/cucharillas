@@ -939,15 +939,17 @@ async function servicioDatos(d, env, responder) {
 
 /* =========================================================
    RULETA MÁGICA
-   data/ruleta.json = { ronda, abierta, titulo, ritmo, elegidos: [id], fuera: [id], rimas: { id: texto } }
-   Los participantes son los perfiles publicados que no estén en "fuera".
+   data/ruleta.json = { ronda, abierta, titulo, ritmo, elegidos: [id], fuera: [id], rimas: { id: texto },
+                         invitados: [{ id, nombre, foto }] }
+   Los participantes son los perfiles publicados y los invitados (gente sin perfil que
+   añade un responsable) que no estén en "fuera". La foto de un invitado va en img/perfiles/.
    - Responsables (con su token): la partida es la oficial y las casillas
      descubiertas se guardan aquí, iguales en todos sus dispositivos.
    - Resto del grupo: solo si está "abierta", y cada móvil lleva su propia
      partida, para que nadie gaste casillas de la oficial.
    ========================================================= */
 const RUTA_RULETA = "data/ruleta.json";
-const R_LIM = { titulo: 50, rima: 900 };
+const R_LIM = { titulo: 50, rima: 900, invitados: 100, foto: 400000 };
 const RITMOS = ["lento", "normal", "rapido", "manual"];
 const idPerfil = (x) => typeof x === "string" && /^[a-f0-9]{12}$/.test(x);
 
@@ -956,15 +958,17 @@ async function leerRuleta(env) {
   const ids = (v) => Array.isArray(v) ? [...new Set(v.filter(idPerfil))] : [];
   const rimas = {};
   for (const [id, t] of Object.entries(d.rimas && typeof d.rimas === "object" ? d.rimas : {})) if (idPerfil(id) && typeof t === "string" && t) rimas[id] = t;
+  const invitados = (Array.isArray(d.invitados) ? d.invitados : []).filter(x => x && idPerfil(x.id) && recortar(x.nombre, LIMITES.nombre))
+    .map(x => ({ id: x.id, nombre: recortar(x.nombre, LIMITES.nombre), foto: typeof x.foto === "string" ? x.foto : "" }));
   return { sha: etag, datos: {
-    ronda: Number.isInteger(d.ronda) ? d.ronda : 1, abierta: d.abierta === true, titulo: recortar(d.titulo, R_LIM.titulo),
+    invitados, ronda: Number.isInteger(d.ronda) ? d.ronda : 1, abierta: d.abierta === true, titulo: recortar(d.titulo, R_LIM.titulo),
     ritmo: RITMOS.includes(d.ritmo) ? d.ritmo : "normal", elegidos: ids(d.elegidos), fuera: ids(d.fuera), rimas
   } };
 }
 
 async function ruleta(d, env, responder) {
   const accion = String(d.accion || "");
-  const publicados = async () => (await leer(env)).lista.filter(p => p.aprobado);
+  const gente = async (r) => [...(await leer(env)).lista.filter(p => p.aprobado), ...r.invitados.map(x => Object.assign({ invitado: true }, x))];
   const comun = (r) => ({ ronda: r.ronda, abierta: r.abierta, titulo: r.titulo, ritmo: r.ritmo });
 
   if (accion === "ver") {
@@ -975,7 +979,7 @@ async function ruleta(d, env, responder) {
     }
     const { datos: r } = await leerRuleta(env);
     if (!oficial && !r.abierta) return responder({ ok: true, oficial, cerrada: true, titulo: r.titulo });
-    const participantes = (await publicados()).filter(p => !r.fuera.includes(p.id))
+    const participantes = (await gente(r)).filter(p => !r.fuera.includes(p.id))
       .map(p => ({ id: p.id, nombre: p.nombre, foto: p.foto || "", emoji: p.emoji || "", color: p.color || "", rima: r.rimas[p.id] || "" }));
     return responder(Object.assign({ ok: true, oficial, participantes, elegidos: oficial ? r.elegidos : [], pase: await crearPase(env) }, comun(r)));
   }
@@ -985,7 +989,7 @@ async function ruleta(d, env, responder) {
 
   const todo = async (r) => ({
     ok: true, pase: await crearPase(env), ...comun(r), elegidos: r.elegidos, fuera: r.fuera, rimas: r.rimas,
-    perfiles: (await publicados()).map(p => ({ id: p.id, nombre: p.nombre, foto: p.foto || "", emoji: p.emoji || "", color: p.color || "", sobreMi: p.sobreMi || "", gustos: p.gustos || "" }))
+    perfiles: (await gente(r)).map(p => ({ invitado: !!p.invitado, id: p.id, nombre: p.nombre, foto: p.foto || "", emoji: p.emoji || "", color: p.color || "", sobreMi: p.sobreMi || "", gustos: p.gustos || "" }))
   });
   const modificar = async (cambio, completo = true) => {
     for (let intento = 0; intento < 6; intento++) {
@@ -1017,7 +1021,48 @@ async function ruleta(d, env, responder) {
       if (texto) r.rimas[id] = texto; else delete r.rimas[id];
     } });
   }
+  // Persona sin perfil: se crea (sin id) o se cambian su nombre y su foto
+  if (accion === "adminInvitado") {
+    const nombre = recortar(d.nombre, LIMITES.nombre), nuevo = d.id === undefined, id = nuevo ? aleatorioHex(6) : d.id;
+    if (!idPerfil(id)) return responder({ error: "Acción no válida" }, 400);
+    if (!nombre) return responder({ error: "Falta el nombre" }, 400);
+    let foto = "";
+    if (d.foto) {
+      if (typeof d.foto !== "string" || !d.foto.startsWith("/9j/") || d.foto.length > R_LIM.foto || !/^[A-Za-z0-9+/=]+$/.test(d.foto)) return responder({ error: "Foto no válida" }, 400);
+      // Se comprueba antes de escribir, para no pisar nunca la foto de un perfil de verdad
+      if (!nuevo && !(await leerRuleta(env)).datos.invitados.some(x => x.id === id)) return responder({ error: "Esa persona ya no está" }, 404);
+      const g = await subirArchivo(env, `img/perfiles/${id}.jpg`, d.foto);
+      if (!g.ok) return responder({ error: "No se pudo guardar la foto" }, 502);
+      foto = `img/perfiles/${id}.jpg?v=${Date.now()}`;
+    }
+    return modificar(r => {
+      let x = r.invitados.find(y => y.id === id);
+      if (!x && !nuevo) return "Esa persona ya no está";
+      if (!x) {
+        if (r.invitados.length >= R_LIM.invitados) return "Ya hay demasiadas personas añadidas";
+        r.invitados.push(x = { id, foto: "" });
+      }
+      x.nombre = nombre; if (foto) x.foto = foto;
+    });
+  }
   if (!idPerfil(d.id)) return responder({ error: "Acción no válida" }, 400);
+  // Quita a un invitado. Si ya se ha hecho su perfil ("perfil"), le pasa la rima y la casilla para que no salga dos veces
+  if (accion === "adminQuitarInvitado") {
+    const destino = d.perfil === undefined ? "" : d.perfil;
+    if (destino && !(idPerfil(destino) && (await leer(env)).lista.some(p => p.id === destino && p.aprobado))) return responder({ error: "Ese perfil ya no existe" }, 404);
+    let estaba = false;
+    const res = await modificar(r => {
+      const i = r.invitados.findIndex(x => x.id === d.id); if (i < 0) return "Esa persona ya no está";
+      estaba = true; r.invitados.splice(i, 1);
+      if (destino) {
+        if (r.rimas[d.id] && !r.rimas[destino]) r.rimas[destino] = r.rimas[d.id];
+        if (r.elegidos.includes(d.id)) poner(r.elegidos, destino, true);
+      }
+      delete r.rimas[d.id]; poner(r.elegidos, d.id, false); poner(r.fuera, d.id, false);
+    });
+    if (res.ok && estaba) await borrarArchivo(env, `img/perfiles/${d.id}.jpg`);
+    return res;
+  }
   // "ronda" evita que un dispositivo atrasado marque casillas tras empezar de nuevo
   if (accion === "adminDescubrir") return modificar(r => { if (!d.ronda || d.ronda === r.ronda) poner(r.elegidos, d.id, true); }, false);
   if (accion === "adminCasilla") return modificar(r => poner(r.elegidos, d.id, d.descubierta === true));
