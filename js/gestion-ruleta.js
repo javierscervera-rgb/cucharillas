@@ -66,25 +66,42 @@
       ${sin ? `<p class="pista">${sin === 1 ? "Falta una rima propia" : `Faltan ${sin} rimas propias`}. Mientras tanto sale una de repuesto con su nombre.</p>` : ""}
       <input id="busca" type="search" placeholder="Buscar por nombre" aria-label="Buscar por nombre" value="${escapar(busca)}" style="margin-bottom:12px">
       <div class="pestanas desplazable">${Object.entries(FILTROS).map(([k, [n]]) => `<button data-f="${k}" class="${k === filtro ? "activa" : ""}">${n}</button>`).join("")}</div>
-      <div id="lista"></div>`;
+      <div id="lista"></div>
+      <form class="ficha" id="nuevo"><label class="campo" for="nuevo-nombre" style="margin-top:0">Añadir a alguien sin perfil <small>(luego le pones la foto y la rima)</small></label>
+        <input id="nuevo-nombre" maxlength="30" placeholder="Nombre" autocomplete="off">
+        <button class="boton ancho" style="margin-top:12px">Añadir a la ruleta</button></form>`;
     pintarLista();
     const $ = (id) => document.getElementById(id);
     $("reiniciar").onclick = () => { if (confirm("¿Tapar otra vez todas las casillas? Las rimas no se borran.")) cambiar("adminReiniciar", {}, "Todas las casillas vuelven a estar tapadas"); };
     $("titulo").onchange = (e) => cambiar("adminConfig", { titulo: e.target.value }, "Título guardado");
     $("ritmo").onchange = (e) => cambiar("adminConfig", { ritmo: e.target.value }, "Guardado");
     $("abierta").onchange = (e) => cambiar("adminConfig", { abierta: e.target.checked }, e.target.checked ? "Abierta a todo el grupo" : "Cerrada: solo responsables");
+    $("nuevo").onsubmit = async (e) => {
+      e.preventDefault();
+      const nombre = $("nuevo-nombre").value.trim(); if (!nombre) return;
+      const antes = new Set(d.perfiles.map(p => p.id));
+      try {
+        d = await servidor("adminInvitado", { nombre });
+        const p = d.perfiles.find(x => !antes.has(x.id));
+        filtro = "todos"; busca = ""; if (p) abiertas.add(p.id);
+        pintar(); aviso(nombre + " ya está en la ruleta");
+        if (p) document.getElementById("r-" + p.id).closest("details").scrollIntoView({ block: "start" });
+      } catch (err) { aviso(err.message); }
+    };
     $("busca").oninput = (e) => { busca = e.target.value; pintarLista(); };
     if (foco) { $("busca").focus(); $("busca").setSelectionRange(busca.length, busca.length); }
     zona.querySelectorAll("[data-f]").forEach(b => b.onclick = () => { filtro = b.dataset.f; pintar(); });
   }
 
   const plano = (t) => t.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  const primero = (p) => plano(p.nombre).trim().split(/\s+/)[0];
   function pintarLista() {
     const lista = d.perfiles.filter(FILTROS[filtro][1]).filter(p => plano(p.nombre).includes(plano(busca))).sort((a, b) => a.nombre.localeCompare(b.nombre, "es"));
     const caja = document.getElementById("lista");
     caja.innerHTML = lista.length ? "" : `<div class="vacio">${busca ? "Nadie con ese nombre." : "No hay nadie en este apartado."}</div>`;
     for (const p of lista) {
       const rima = d.rimas[p.id] || "", el = document.createElement("details");
+      const mismos = p.invitado ? d.perfiles.filter(x => !x.invitado && primero(x) === primero(p)) : [];
       const est = !juega(p) ? ["no", "No participa"] : salida(p) ? ["ya", "Ya ha salido"] : ["", "Por salir"];
       el.className = "pastilla persona" + (juega(p) ? "" : " no-juega"); el.open = abiertas.has(p.id);
       el.innerHTML = `
@@ -92,6 +109,13 @@
           <span class="estado ${est[0]}">${est[1]}</span><span class="flecha">${ICONOS.flecha}</span></summary>
         <div class="cuerpo">
           ${p.sobreMi || p.gustos ? `<p class="pista">${[p.sobreMi, p.gustos && "Le gusta: " + p.gustos].filter(Boolean).map(escapar).join("<br>")}</p>` : ""}
+          ${p.invitado ? `
+            ${mismos.map(x => `<div class="aviso">Hay un perfil de Cucharillas con este nombre: <b>${escapar(x.nombre)}</b>. Si es la misma persona, usa su perfil para que no salga dos veces.<button class="boton ancho" data-unir="${x.id}" style="margin-top:10px">Es la misma persona</button></div>`).join("")}
+            <label class="campo" for="n-${p.id}" style="margin-top:0">Nombre</label><input id="n-${p.id}" maxlength="30" value="${escapar(p.nombre)}">
+            ` : ""}
+          <div class="fila-botones" style="margin-top:12px"><button class="boton secundario" data-a="foto">${ICONOS.foto} ${p.foto ? "Cambiar foto" : "Poner foto"}</button>${p.fotoRuleta ? `<button class="boton suave" data-a="sinfoto">${p.invitado ? "Quitar foto" : "Usar la de su perfil"}</button>` : ""}</div>
+          ${p.invitado ? "" : `<p class="pista" style="margin:8px 0 0">La foto que pongas aquí solo sale en la ruleta. La de su perfil no cambia.</p>`}
+          <input type="file" accept="image/*" data-a="archivo" hidden>
           <label class="campo" for="r-${p.id}">Su rima <small>(un verso por línea; una línea en blanco separa estrofas)</small></label>
           <textarea id="r-${p.id}" maxlength="900" placeholder="${escapar(repuesto(p))}">${escapar(borradores.has(p.id) ? borradores.get(p.id) : rima)}</textarea>
           <div class="fila-botones"><button class="boton" data-a="guardar">Guardar rima</button><button class="boton secundario" data-a="sugerir">Sugerir otra</button></div>
@@ -99,6 +123,7 @@
           <div class="fila-botones" style="margin-top:4px">
             <button class="boton suave" data-a="casilla" ${juega(p) ? "" : "disabled"}>${salida(p) ? "Tapar su casilla" : "Dar por salida"}</button>
             <button class="boton suave" data-a="probar" ${juega(p) ? "" : "disabled"}>Probar cómo sale</button></div>
+          ${p.invitado ? `<button class="boton peligro ancho" data-a="quitar" style="margin-top:10px">Quitar de la ruleta</button>` : ""}
         </div>`;
       const ta = el.querySelector("textarea"), acc = (a) => el.querySelector(`[data-a="${a}"]`);
       el.ontoggle = () => { el.open ? abiertas.add(p.id) : abiertas.delete(p.id); };
@@ -111,6 +136,21 @@
       };
       acc("guardar").onclick = guardar;
       acc("sugerir").onclick = () => { vueltas[p.id] = (vueltas[p.id] ?? -1) + 1; ta.value = repuesto(p, vueltas[p.id]); borradores.set(p.id, ta.value); };
+      acc("foto").onclick = () => acc("archivo").click();
+      acc("archivo").onchange = async (e) => {
+        const f = e.target.files[0]; if (!f) return;
+        const b = acc("foto"); b.disabled = true; b.textContent = "Guardando…";
+        let foto;
+        try { foto = await App.redimensionar(f, { max: 600, cuadrado: true, calidad: 0.8 }); }
+        catch (err) { aviso(err.message); return pintar(); }
+        cambiar("adminFoto", { id: p.id, foto: foto.split(",")[1] }, "Foto guardada");
+      };
+      if (acc("sinfoto")) acc("sinfoto").onclick = () => { if (confirm("¿Quitar la foto que pusiste para la ruleta?")) cambiar("adminFoto", { id: p.id }, "Foto quitada"); };
+      if (p.invitado) {
+        el.querySelector(`[id="n-${p.id}"]`).onchange = (e) => cambiar("adminInvitado", { id: p.id, nombre: e.target.value }, "Nombre guardado");
+        acc("quitar").onclick = () => { if (confirm(`¿Quitar a ${p.nombre} de la ruleta? Se borran también su foto y su rima.`)) { borradores.delete(p.id); cambiar("adminQuitarInvitado", { id: p.id }, p.nombre + " ya no está en la ruleta"); } };
+        el.querySelectorAll("[data-unir]").forEach(b => b.onclick = async () => { if (await cambiar("adminQuitarInvitado", { id: p.id, perfil: b.dataset.unir }, "Hecho: sale con su perfil y su rima")) borradores.delete(p.id); });
+      }
       acc("participa").onchange = (e) => cambiar("adminParticipa", { id: p.id, participa: e.target.checked }, e.target.checked ? "Vuelve a la ruleta" : "Ya no sale en la ruleta");
       acc("casilla").onclick = () => cambiar("adminCasilla", { id: p.id, descubierta: !salida(p) }, salida(p) ? "Casilla tapada: puede volver a salir" : "Casilla descubierta");
       acc("probar").onclick = async () => { if (ta.value !== rima && !(await guardar())) return; location.href = "ruleta.html?probar=" + p.id; };
