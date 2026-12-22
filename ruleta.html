@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="theme-color" content="#07152B">
+  <title>La ruleta mágica · Cucharillas</title>
+  <link rel="manifest" href="manifest.json">
+  <link rel="apple-touch-icon" href="img/apple-touch-icon.png">
+  <link rel="icon" href="img/icono-192.png">
+  <link rel="preload" href="fonts/berkshire-swash.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="css/ruleta.css?v=27">
+  <script src="js/config.js?v=27"></script>
+  <script src="js/app.js?v=27"></script>
+</head>
+<body data-pagina="ruleta">
+  <div class="cielo" aria-hidden="true"></div>
+  <div class="focos" aria-hidden="true"><i></i><i></i><i></i></div>
+
+  <main class="escena" id="escena">
+    <header class="rotulo">
+      <h1 id="titulo">La ruleta mágica</h1>
+      <p id="cuenta" role="status"></p>
+    </header>
+    <div class="rueda" id="rueda">
+      <canvas id="lienzo" aria-hidden="true"></canvas>
+      <svg class="aguja" id="aguja" viewBox="0 0 60 150" aria-hidden="true">
+        <defs>
+          <linearGradient id="oro" x1="0" x2="1"><stop offset="0" stop-color="#a8691a"/><stop offset=".35" stop-color="#ffe9a8"/><stop offset=".6" stop-color="#f0b63e"/><stop offset="1" stop-color="#8a5210"/></linearGradient>
+          <radialGradient id="cuenco" cx=".38" cy=".35" r=".8"><stop offset="0" stop-color="#fff6d2"/><stop offset=".45" stop-color="#f3bd48"/><stop offset="1" stop-color="#8a5210"/></radialGradient>
+        </defs>
+        <path d="M30 4c6 0 9 5 8 11l-3 62h-10l-3-62c-1-6 2-11 8-11Z" fill="url(#oro)"/>
+        <path d="M30 70c14 0 21 12 21 27 0 18-10 37-21 50C19 134 9 115 9 97c0-15 7-27 21-27Z" fill="url(#oro)"/>
+        <path d="M30 78c10 0 14 9 14 20 0 13-7 26-14 35-7-9-14-22-14-35 0-11 4-20 14-20Z" fill="url(#cuenco)"/>
+        <path d="M30 88v24M22 97h16" stroke="#8a5210" stroke-width="3.4" stroke-linecap="round" opacity=".75"/>
+      </svg>
+      <button class="centro" id="girar" type="button" disabled><span id="girar-texto">Preparando…</span></button>
+    </div>
+  </main>
+
+  <nav class="mandos" aria-label="Opciones">
+    <a href="escapadas.html" id="volver">Volver</a>
+    <button type="button" id="sonido" aria-pressed="true">Sonido: sí</button>
+    <button type="button" id="pantalla">Pantalla completa</button>
+    <button type="button" id="reinicio" hidden>Empezar de nuevo</button>
+    <a href="gestion-ruleta.html" id="gestion" hidden>Gestión</a>
+  </nav>
+
+  <section class="elegido" id="elegido" role="dialog" aria-modal="true" aria-labelledby="nombre" hidden>
+    <div class="retablo" id="retablo">
+      <div class="persona">
+        <div class="marco" id="marco"><div class="halo" aria-hidden="true"></div><div class="foto" id="foto"></div></div>
+        <h2 id="nombre"></h2>
+      </div>
+      <div class="hoja" id="hoja"><div class="poema" id="poema"></div></div>
+    </div>
+    <div class="acciones">
+      <button type="button" id="pausa">Pausa</button>
+      <button type="button" id="repetir">Repetir</button>
+      <button type="button" id="seguir">Volver a la ruleta</button>
+    </div>
+  </section>
+
+  <div class="fogonazo" id="fogonazo" aria-hidden="true"></div>
+  <canvas id="chispas" aria-hidden="true"></canvas>
+
+  <section class="mensaje" id="mensaje" hidden></section>
+
+  <script src="js/ruleta-comun.js?v=27"></script>
+  <script src="js/ruleta-magia.js?v=27"></script>
+  <script src="js/ruleta.js?v=27"></script>
+</body>
+</html>

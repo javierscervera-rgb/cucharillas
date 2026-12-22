@@ -25,9 +25,12 @@
     }
   };
   // Páginas que no piden sesión: la de entrar y el panel de responsables (va con su token)
-  const LIBRES = /(^|\/)(entrar|admin)\.html$/;
+  const LIBRES = /(^|\/)(entrar|admin|gestion-ruleta)\.html$/;
   const RAIZ_APP = (document.currentScript && document.currentScript.src) ? new URL("..", document.currentScript.src).href : new URL(".", location.href).href;
-  if (!LIBRES.test(location.pathname) && !Sesion.obtener()) {
+  // La ruleta también se abre con la clave de responsable (por ejemplo, en el ordenador del proyector)
+  const responsable = () => { try { return !!localStorage.getItem("cucharillas_admin_token"); } catch (e) { return false; } };
+  const ruletaLibre = /(^|\/)ruleta\.html$/.test(location.pathname) && responsable();
+  if (!LIBRES.test(location.pathname) && !ruletaLibre && !Sesion.obtener()) {
     document.documentElement.style.visibility = "hidden";
     location.replace(RAIZ_APP + "entrar.html?v=" + encodeURIComponent(location.pathname + location.search + location.hash));
   }
@@ -429,7 +432,7 @@
   const NUEVA_DIRECCION = "cucharillas.es";
   function avisoMudanza() {
     const pagina = document.body.dataset.pagina;
-    if (pagina === "admin") return;
+    if (pagina === "admin" || pagina === "ruleta") return;
     const main = document.querySelector("main"); if (!main) return;
     const ls = (k) => { try { return localStorage.getItem(k); } catch (e) { return null; } };
     let html = "";
@@ -516,7 +519,7 @@
 
   document.addEventListener("DOMContentLoaded", () => {
     avisoMudanza();
-    if (!["admin", "entrar"].includes(document.body.dataset.pagina)) pintarNav();
+    if (!["admin", "entrar", "ruleta"].includes(document.body.dataset.pagina)) pintarNav();
     document.querySelectorAll("[data-icono]").forEach(el => { el.innerHTML = ICONOS[el.dataset.icono] || ""; });
     document.querySelectorAll("[data-marca]").forEach(el => { el.outerHTML = MARCA; });
     if (!["admin", "entrar"].includes(document.body.dataset.pagina) && Sesion.obtener()) Novedades.iniciar(document.body.dataset.pagina);

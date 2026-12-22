@@ -146,7 +146,7 @@
 
   // ---------- Panel ----------
   const SECCIONES = [
-    ["lectio", "Lectio"], ["retiro", "Retiro"], ["agenda", "Agenda"], ["recursos", "Libros y vídeos"], ["articulos", "Artículos"], ["perfiles", "Perfiles"], ["galeria", "Galería"], ["frases", "Frases"], ["usuarios", "Usuarios"]
+    ["lectio", "Lectio"], ["retiro", "Retiro"], ["agenda", "Agenda"], ["recursos", "Libros y vídeos"], ["articulos", "Artículos"], ["perfiles", "Perfiles"], ["galeria", "Galería"], ["frases", "Frases"], ["usuarios", "Usuarios"], ["ruleta", "Ruleta"]
   ];
 
   function pintarPanel() {
@@ -161,6 +161,7 @@
       </div>
       <div id="zona"></div>`;
     raiz.querySelectorAll("[data-s]").forEach(b => b.onclick = () => {
+      if (b.dataset.s === "ruleta") { location.href = "gestion-ruleta.html"; return; }
       seccion = b.dataset.s;
       raiz.querySelectorAll("[data-s]").forEach(x => x.classList.toggle("activa", x === b));
       pintarSeccion();

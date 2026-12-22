@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="theme-color" content="#FFFFFF">
+  <title>Gestión de la ruleta · Cucharillas</title>
+  <link rel="manifest" href="manifest.json">
+  <link rel="apple-touch-icon" href="img/apple-touch-icon.png">
+  <link rel="icon" href="img/icono-192.png">
+  <link rel="stylesheet" href="css/estilos.css?v=27">
+  <script src="js/config.js?v=27"></script>
+  <script src="js/app.js?v=27"></script>
+  <style>
+    [hidden] { display: none !important; }
+    .marcador { display: flex; align-items: center; gap: 16px; }
+    .marcador .num { font-size: 40px; font-weight: 700; line-height: 1; color: var(--azul-cielo); font-variant-numeric: tabular-nums; }
+    .marcador .barra { height: 8px; border-radius: 8px; background: var(--gris-borde); overflow: hidden; margin-top: 8px; }
+    .marcador .barra i { display: block; height: 100%; background: var(--ambar); transition: width .4s; }
+    .interruptor { display: flex; align-items: center; gap: 12px; padding: 12px 0; cursor: pointer; }
+    .interruptor span { flex: 1; font-weight: 600; font-size: 15px; }
+    .interruptor small { display: block; font-weight: 400; color: var(--texto-secundario); font-size: 13.5px; }
+    .interruptor input { appearance: none; -webkit-appearance: none; flex: none; width: 50px; height: 30px; padding: 0; border-radius: 30px; border: 0; background: #C5D0DF; position: relative; cursor: pointer; transition: background .2s; }
+    .interruptor input::after { content: ""; position: absolute; top: 3px; left: 3px; width: 24px; height: 24px; border-radius: 50%; background: #fff; transition: transform .2s; }
+    .interruptor input:checked { background: #3E9E73; }
+    .interruptor input:checked::after { transform: translateX(20px); }
+    .persona { padding: 0; display: block; overflow: hidden; cursor: default; }
+    .persona:active, .persona:hover { transform: none; }
+    .persona summary { display: flex; align-items: center; gap: 14px; padding: 14px 16px; cursor: pointer; list-style: none; }
+    .persona summary::-webkit-details-marker { display: none; }
+    .persona[open] summary .flecha { transform: rotate(90deg); }
+    .persona .cuerpo { padding: 0 16px 16px; }
+    .persona .detalle { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .persona textarea { min-height: 170px; }
+    .persona.no-juega summary .avatar { opacity: .4; }
+    .estado { flex: none; font-size: 12.5px; font-weight: 700; padding: 4px 10px; border-radius: 999px; background: var(--azul-suave); color: #245A99; }
+    .estado.ya { background: var(--ambar-suave); color: #7A5512; }
+    .estado.no { background: var(--gris-borde); color: var(--texto-secundario); }
+    .pista { font-size: 14px; color: var(--texto-secundario); margin: 0 0 10px; }
+  </style>
+</head>
+<body data-pagina="admin">
+  <main class="contenedor" id="zona" style="padding-bottom:60px"><div class="cargando">Cargando…</div></main>
+  <script src="js/ruleta-comun.js?v=27"></script>
+  <script src="js/gestion-ruleta.js?v=27"></script>
+</body>
+</html>

@@ -2,10 +2,10 @@
    Siempre intenta la red primero (así el contenido nuevo aparece enseguida)
    y, si no hay conexión, usa la última copia guardada. */
 
-const VERSION = "cucharillas-v26";
+const VERSION = "cucharillas-v27";
 const BASICOS = [
-  "./", "index.html", "lectio.html", "retiro.html", "notas.html", "agenda.html", "comunidad.html", "recursos.html", "articulo.html", "devocionario.html", "rosario.html", "escapadas.html", "galeria.html", "frases.html", "entrar.html", "data/rosario.json", "js/oraciones.js", "data/devocionario.json",
-  "css/estilos.css", "js/config.js", "js/app.js", "js/entradas.js", "js/videos.js", "img/logo.png", "img/icono-192.png", "manifest.json"
+  "./", "index.html", "lectio.html", "retiro.html", "notas.html", "agenda.html", "comunidad.html", "recursos.html", "articulo.html", "devocionario.html", "rosario.html", "escapadas.html", "galeria.html", "frases.html", "ruleta.html", "entrar.html", "data/rosario.json", "js/oraciones.js", "data/devocionario.json",
+  "css/estilos.css", "js/config.js", "js/app.js", "js/entradas.js", "js/videos.js", "js/ruleta-comun.js", "js/ruleta-magia.js", "js/ruleta.js", "css/ruleta.css", "fonts/berkshire-swash.woff2", "fonts/alegreya-500.woff2", "fonts/alegreya-700.woff2", "img/logo.png", "img/icono-192.png", "manifest.json"
 ];
 
 self.addEventListener("install", e => {
