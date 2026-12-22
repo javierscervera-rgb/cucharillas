@@ -77,6 +77,12 @@ export default {
       catch (e) { return responder({ error: "Error en el servidor: " + (e && e.message || e) }, 500); }
     }
 
+    // Ruleta mágica: rimas, casillas descubiertas y su gestión
+    if (datos && datos.servicio === "ruleta") {
+      try { return await ruleta(datos, env, responder); }
+      catch (e) { return responder({ error: "Error en el servidor: " + (e && e.message || e) }, 500); }
+    }
+
     // Lectura de datos privados (perfiles) y gestión desde el panel de responsables
     if (datos && datos.servicio === "datos") {
       try { return await servicioDatos(datos, env, responder); }
@@ -928,6 +934,94 @@ async function servicioDatos(d, env, responder) {
     if (rutas.length) await env.DATOS.delete(rutas);
     return responder({ ok: true, borrados: rutas.length });
   }
+  return responder({ error: "Acción no válida" }, 400);
+}
+
+/* =========================================================
+   RULETA MÁGICA
+   data/ruleta.json = { ronda, abierta, titulo, ritmo, elegidos: [id], fuera: [id], rimas: { id: texto } }
+   Los participantes son los perfiles publicados que no estén en "fuera".
+   - Responsables (con su token): la partida es la oficial y las casillas
+     descubiertas se guardan aquí, iguales en todos sus dispositivos.
+   - Resto del grupo: solo si está "abierta", y cada móvil lleva su propia
+     partida, para que nadie gaste casillas de la oficial.
+   ========================================================= */
+const RUTA_RULETA = "data/ruleta.json";
+const R_LIM = { titulo: 50, rima: 900 };
+const RITMOS = ["lento", "normal", "rapido", "manual"];
+const idPerfil = (x) => typeof x === "string" && /^[a-f0-9]{12}$/.test(x);
+
+async function leerRuleta(env) {
+  const { datos: d, etag } = await leerJSON(env, RUTA_RULETA);
+  const ids = (v) => Array.isArray(v) ? [...new Set(v.filter(idPerfil))] : [];
+  const rimas = {};
+  for (const [id, t] of Object.entries(d.rimas && typeof d.rimas === "object" ? d.rimas : {})) if (idPerfil(id) && typeof t === "string" && t) rimas[id] = t;
+  return { sha: etag, datos: {
+    ronda: Number.isInteger(d.ronda) ? d.ronda : 1, abierta: d.abierta === true, titulo: recortar(d.titulo, R_LIM.titulo),
+    ritmo: RITMOS.includes(d.ritmo) ? d.ritmo : "normal", elegidos: ids(d.elegidos), fuera: ids(d.fuera), rimas
+  } };
+}
+
+async function ruleta(d, env, responder) {
+  const accion = String(d.accion || "");
+  const publicados = async () => (await leer(env)).lista.filter(p => p.aprobado);
+  const comun = (r) => ({ ronda: r.ronda, abierta: r.abierta, titulo: r.titulo, ritmo: r.ritmo });
+
+  if (accion === "ver") {
+    const oficial = !!d.ghToken && await esResponsable(env, d.ghToken);
+    if (!oficial) {
+      const s = await sesionValida(d.token, env, true);
+      if (s.error) return responder({ error: s.error, codigo: s.codigo }, s.estado);
+    }
+    const { datos: r } = await leerRuleta(env);
+    if (!oficial && !r.abierta) return responder({ ok: true, oficial, cerrada: true, titulo: r.titulo });
+    const participantes = (await publicados()).filter(p => !r.fuera.includes(p.id))
+      .map(p => ({ id: p.id, nombre: p.nombre, foto: p.foto || "", emoji: p.emoji || "", color: p.color || "", rima: r.rimas[p.id] || "" }));
+    return responder(Object.assign({ ok: true, oficial, participantes, elegidos: oficial ? r.elegidos : [], pase: await crearPase(env) }, comun(r)));
+  }
+
+  // ----- Responsables -----
+  if (!(await esResponsable(env, d.ghToken))) return responder({ error: "Solo para responsables", codigo: "admin" }, 403);
+
+  const todo = async (r) => ({
+    ok: true, pase: await crearPase(env), ...comun(r), elegidos: r.elegidos, fuera: r.fuera, rimas: r.rimas,
+    perfiles: (await publicados()).map(p => ({ id: p.id, nombre: p.nombre, foto: p.foto || "", emoji: p.emoji || "", color: p.color || "", sobreMi: p.sobreMi || "", gustos: p.gustos || "" }))
+  });
+  const modificar = async (cambio, completo = true) => {
+    for (let intento = 0; intento < 6; intento++) {
+      const { datos: r, sha } = await leerRuleta(env);
+      const error = cambio(r);
+      if (error) return responder({ error }, 400);
+      const w = await escribirJSON(env, RUTA_RULETA, r, sha);
+      if (w.ok) return responder(completo ? await todo(r) : { ok: true, ronda: r.ronda, elegidos: r.elegidos });
+      await new Promise(ok => setTimeout(ok, 150 + Math.random() * 350));
+    }
+    return responder({ error: "Mucho tráfico, inténtalo de nuevo" }, 503);
+  };
+  const poner = (lista, id, si) => { const i = lista.indexOf(id); if (si && i < 0) lista.push(id); if (!si && i >= 0) lista.splice(i, 1); };
+
+  if (accion === "adminVer") return responder(await todo((await leerRuleta(env)).datos));
+  if (accion === "adminReiniciar") return modificar(r => { r.elegidos = []; r.ronda++; });
+  if (accion === "adminConfig") return modificar(r => {
+    if (typeof d.abierta === "boolean") r.abierta = d.abierta;
+    if (typeof d.titulo === "string") r.titulo = recortar(d.titulo, R_LIM.titulo);
+    if (RITMOS.includes(d.ritmo)) r.ritmo = d.ritmo;
+  });
+  // Varias rimas a la vez: { id: texto }. Con soloVacias no se pisa ninguna ya escrita.
+  if (accion === "adminRimas") {
+    const pares = Object.entries(d.rimas && typeof d.rimas === "object" ? d.rimas : {}).filter(([id]) => idPerfil(id)).slice(0, MAX_PERFILES);
+    if (!pares.length) return responder({ error: "No hay rimas que guardar" }, 400);
+    return modificar(r => { for (const [id, t] of pares) {
+      if (d.soloVacias && r.rimas[id]) continue;
+      const texto = recortar(t, R_LIM.rima);
+      if (texto) r.rimas[id] = texto; else delete r.rimas[id];
+    } });
+  }
+  if (!idPerfil(d.id)) return responder({ error: "Acción no válida" }, 400);
+  // "ronda" evita que un dispositivo atrasado marque casillas tras empezar de nuevo
+  if (accion === "adminDescubrir") return modificar(r => { if (!d.ronda || d.ronda === r.ronda) poner(r.elegidos, d.id, true); }, false);
+  if (accion === "adminCasilla") return modificar(r => poner(r.elegidos, d.id, d.descubierta === true));
+  if (accion === "adminParticipa") return modificar(r => poner(r.fuera, d.id, d.participa !== true));
   return responder({ error: "Acción no válida" }, 400);
 }
 
