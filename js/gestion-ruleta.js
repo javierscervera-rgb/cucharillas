@@ -44,7 +44,7 @@
 
   const juega = (p) => !d.fuera.includes(p.id);
   const salida = (p) => d.elegidos.includes(p.id);
-  const FILTROS = { todos: ["Todos", () => true], faltan: ["Por salir", p => juega(p) && !salida(p)], ya: ["Ya han salido", p => juega(p) && salida(p)], sin: ["Sin rima propia", p => !d.rimas[p.id]] };
+  const FILTROS = { todos: ["Todos", () => true], faltan: ["Por salir", p => juega(p) && !salida(p)], ya: ["Ya han salido", p => juega(p) && salida(p)], no: ["No participan", p => !juega(p)], sin: ["Sin rima propia", p => !d.rimas[p.id]] };
 
   function pintar() {
     const foco = document.activeElement && document.activeElement.id === "busca";
@@ -66,6 +66,7 @@
       ${sin ? `<p class="pista">${sin === 1 ? "Falta una rima propia" : `Faltan ${sin} rimas propias`}. Mientras tanto sale una de repuesto con su nombre.</p>` : ""}
       <input id="busca" type="search" placeholder="Buscar por nombre" aria-label="Buscar por nombre" value="${escapar(busca)}" style="margin-bottom:12px">
       <div class="pestanas desplazable">${Object.entries(FILTROS).map(([k, [n]]) => `<button data-f="${k}" class="${k === filtro ? "activa" : ""}">${n}</button>`).join("")}</div>
+      <p class="pista" id="cuantos"></p>
       <div id="lista"></div>
       <form class="ficha" id="nuevo"><label class="campo" for="nuevo-nombre" style="margin-top:0">Añadir a alguien sin perfil <small>(luego le pones la foto y la rima)</small></label>
         <input id="nuevo-nombre" maxlength="30" placeholder="Nombre" autocomplete="off">
@@ -95,18 +96,37 @@
 
   const plano = (t) => t.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
   const primero = (p) => plano(p.nombre).trim().split(/\s+/)[0];
+  function pintarCuantos() {
+    const n = d.perfiles.filter(juega).length;
+    document.getElementById("cuantos").innerHTML = `Participan <b>${n}</b> de ${d.perfiles.length}. Usa el interruptor de cada fila para meter o sacar a alguien.`;
+  }
+  // El interruptor responde al momento y los cambios se envían de uno en uno, para poder marcar a varios seguidos
+  let cola = Promise.resolve(), enCola = 0;
+  function participa(p, si) {
+    const poner = (v) => { d.fuera = d.fuera.filter(x => x !== p.id); if (!v) d.fuera.push(p.id); };
+    poner(si); pintarCuantos(); enCola++;
+    cola = cola.then(async () => {
+      let nuevo = null;
+      try { nuevo = await servidor("adminParticipa", { id: p.id, participa: si }); }
+      catch (e) { poner(!si); aviso(`No se ha guardado el cambio de ${p.nombre}: ${e.message}`); }
+      if (--enCola) return;
+      if (nuevo) d = nuevo;
+      pintar();
+    });
+  }
   function pintarLista() {
     const lista = d.perfiles.filter(FILTROS[filtro][1]).filter(p => plano(p.nombre).includes(plano(busca))).sort((a, b) => a.nombre.localeCompare(b.nombre, "es"));
     const caja = document.getElementById("lista");
+    pintarCuantos();
     caja.innerHTML = lista.length ? "" : `<div class="vacio">${busca ? "Nadie con ese nombre." : "No hay nadie en este apartado."}</div>`;
     for (const p of lista) {
       const rima = d.rimas[p.id] || "", el = document.createElement("details");
       const mismos = p.invitado ? d.perfiles.filter(x => !x.invitado && primero(x) === primero(p)) : [];
-      const est = !juega(p) ? ["no", "No participa"] : salida(p) ? ["ya", "Ya ha salido"] : ["", "Por salir"];
+      const est = !juega(p) ? "No participa" : salida(p) ? "Ya ha salido" : "Por salir";
       el.className = "pastilla persona" + (juega(p) ? "" : " no-juega"); el.open = abiertas.has(p.id);
       el.innerHTML = `
-        <summary>${avatar(p)}<div class="texto"><div class="titulo">${escapar(p.nombre)}</div><div class="detalle">${escapar(rima ? rima.split("\n")[0] : "Sin rima propia")}</div></div>
-          <span class="estado ${est[0]}">${est[1]}</span><span class="flecha">${ICONOS.flecha}</span></summary>
+        <summary>${avatar(p)}<div class="texto"><div class="titulo">${escapar(p.nombre)}</div><div class="detalle">${est} · ${escapar(rima ? rima.split("\n")[0] : "sin rima propia")}</div></div>
+          <span class="interruptor"><input type="checkbox" role="switch" data-a="participa" aria-label="${escapar(p.nombre)} participa en la ruleta" ${juega(p) ? "checked" : ""}></span><span class="flecha">${ICONOS.flecha}</span></summary>
         <div class="cuerpo">
           ${p.sobreMi || p.gustos ? `<p class="pista">${[p.sobreMi, p.gustos && "Le gusta: " + p.gustos].filter(Boolean).map(escapar).join("<br>")}</p>` : ""}
           ${p.invitado ? `
@@ -119,7 +139,6 @@
           <label class="campo" for="r-${p.id}">Su rima <small>(un verso por línea; una línea en blanco separa estrofas)</small></label>
           <textarea id="r-${p.id}" maxlength="900" placeholder="${escapar(repuesto(p))}">${escapar(borradores.has(p.id) ? borradores.get(p.id) : rima)}</textarea>
           <div class="fila-botones"><button class="boton" data-a="guardar">Guardar rima</button><button class="boton secundario" data-a="sugerir">Sugerir otra</button></div>
-          <label class="interruptor"><span>Participa en la ruleta</span><input type="checkbox" role="switch" data-a="participa" ${juega(p) ? "checked" : ""}></label>
           <div class="fila-botones" style="margin-top:4px">
             <button class="boton suave" data-a="casilla" ${juega(p) ? "" : "disabled"}>${salida(p) ? "Tapar su casilla" : "Dar por salida"}</button>
             <button class="boton suave" data-a="probar" ${juega(p) ? "" : "disabled"}>Probar cómo sale</button></div>
@@ -151,7 +170,7 @@
         acc("quitar").onclick = () => { if (confirm(`¿Quitar a ${p.nombre} de la ruleta? Se borran también su foto y su rima.`)) { borradores.delete(p.id); cambiar("adminQuitarInvitado", { id: p.id }, p.nombre + " ya no está en la ruleta"); } };
         el.querySelectorAll("[data-unir]").forEach(b => b.onclick = async () => { if (await cambiar("adminQuitarInvitado", { id: p.id, perfil: b.dataset.unir }, "Hecho: sale con su perfil y su rima")) borradores.delete(p.id); });
       }
-      acc("participa").onchange = (e) => cambiar("adminParticipa", { id: p.id, participa: e.target.checked }, e.target.checked ? "Vuelve a la ruleta" : "Ya no sale en la ruleta");
+      acc("participa").onchange = (e) => { el.classList.toggle("no-juega", !e.target.checked); participa(p, e.target.checked); };
       acc("casilla").onclick = () => cambiar("adminCasilla", { id: p.id, descubierta: !salida(p) }, salida(p) ? "Casilla tapada: puede volver a salir" : "Casilla descubierta");
       acc("probar").onclick = async () => { if (ta.value !== rima && !(await guardar())) return; location.href = "ruleta.html?probar=" + p.id; };
       caja.appendChild(el);
