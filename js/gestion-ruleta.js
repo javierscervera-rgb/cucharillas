@@ -112,8 +112,10 @@
           ${p.invitado ? `
             ${mismos.map(x => `<div class="aviso">Hay un perfil de Cucharillas con este nombre: <b>${escapar(x.nombre)}</b>. Si es la misma persona, usa su perfil para que no salga dos veces.<button class="boton ancho" data-unir="${x.id}" style="margin-top:10px">Es la misma persona</button></div>`).join("")}
             <label class="campo" for="n-${p.id}" style="margin-top:0">Nombre</label><input id="n-${p.id}" maxlength="30" value="${escapar(p.nombre)}">
-            <div class="fila-botones"><button class="boton secundario" data-a="foto">${ICONOS.foto} ${p.foto ? "Cambiar foto" : "Poner foto"}</button><button class="boton peligro" data-a="quitar">Quitar de la ruleta</button></div>
-            <input type="file" accept="image/*" data-a="archivo" hidden>` : ""}
+            ` : ""}
+          <div class="fila-botones" style="margin-top:12px"><button class="boton secundario" data-a="foto">${ICONOS.foto} ${p.foto ? "Cambiar foto" : "Poner foto"}</button>${p.fotoRuleta ? `<button class="boton suave" data-a="sinfoto">${p.invitado ? "Quitar foto" : "Usar la de su perfil"}</button>` : ""}</div>
+          ${p.invitado ? "" : `<p class="pista" style="margin:8px 0 0">La foto que pongas aquí solo sale en la ruleta. La de su perfil no cambia.</p>`}
+          <input type="file" accept="image/*" data-a="archivo" hidden>
           <label class="campo" for="r-${p.id}">Su rima <small>(un verso por línea; una línea en blanco separa estrofas)</small></label>
           <textarea id="r-${p.id}" maxlength="900" placeholder="${escapar(repuesto(p))}">${escapar(borradores.has(p.id) ? borradores.get(p.id) : rima)}</textarea>
           <div class="fila-botones"><button class="boton" data-a="guardar">Guardar rima</button><button class="boton secundario" data-a="sugerir">Sugerir otra</button></div>
@@ -121,6 +123,7 @@
           <div class="fila-botones" style="margin-top:4px">
             <button class="boton suave" data-a="casilla" ${juega(p) ? "" : "disabled"}>${salida(p) ? "Tapar su casilla" : "Dar por salida"}</button>
             <button class="boton suave" data-a="probar" ${juega(p) ? "" : "disabled"}>Probar cómo sale</button></div>
+          ${p.invitado ? `<button class="boton peligro ancho" data-a="quitar" style="margin-top:10px">Quitar de la ruleta</button>` : ""}
         </div>`;
       const ta = el.querySelector("textarea"), acc = (a) => el.querySelector(`[data-a="${a}"]`);
       el.ontoggle = () => { el.open ? abiertas.add(p.id) : abiertas.delete(p.id); };
@@ -133,17 +136,18 @@
       };
       acc("guardar").onclick = guardar;
       acc("sugerir").onclick = () => { vueltas[p.id] = (vueltas[p.id] ?? -1) + 1; ta.value = repuesto(p, vueltas[p.id]); borradores.set(p.id, ta.value); };
+      acc("foto").onclick = () => acc("archivo").click();
+      acc("archivo").onchange = async (e) => {
+        const f = e.target.files[0]; if (!f) return;
+        const b = acc("foto"); b.disabled = true; b.textContent = "Guardando…";
+        let foto;
+        try { foto = await App.redimensionar(f, { max: 600, cuadrado: true, calidad: 0.8 }); }
+        catch (err) { aviso(err.message); return pintar(); }
+        cambiar("adminFoto", { id: p.id, foto: foto.split(",")[1] }, "Foto guardada");
+      };
+      if (acc("sinfoto")) acc("sinfoto").onclick = () => { if (confirm("¿Quitar la foto que pusiste para la ruleta?")) cambiar("adminFoto", { id: p.id }, "Foto quitada"); };
       if (p.invitado) {
         el.querySelector(`[id="n-${p.id}"]`).onchange = (e) => cambiar("adminInvitado", { id: p.id, nombre: e.target.value }, "Nombre guardado");
-        acc("foto").onclick = () => acc("archivo").click();
-        acc("archivo").onchange = async (e) => {
-          const f = e.target.files[0]; if (!f) return;
-          const b = acc("foto"); b.disabled = true; b.textContent = "Guardando…";
-          let foto;
-          try { foto = await App.redimensionar(f, { max: 600, cuadrado: true, calidad: 0.8 }); }
-          catch (err) { aviso(err.message); return pintar(); }
-          cambiar("adminInvitado", { id: p.id, nombre: p.nombre, foto: foto.split(",")[1] }, "Foto guardada");
-        };
         acc("quitar").onclick = () => { if (confirm(`¿Quitar a ${p.nombre} de la ruleta? Se borran también su foto y su rima.`)) { borradores.delete(p.id); cambiar("adminQuitarInvitado", { id: p.id }, p.nombre + " ya no está en la ruleta"); } };
         el.querySelectorAll("[data-unir]").forEach(b => b.onclick = async () => { if (await cambiar("adminQuitarInvitado", { id: p.id, perfil: b.dataset.unir }, "Hecho: sale con su perfil y su rima")) borradores.delete(p.id); });
       }
