@@ -1,8 +1,2 @@
-# La vista previa de WhatsApp de la invitación (/cena/)
-User-agent: WhatsApp
-User-agent: facebookexternalhit
-Allow: /cena/
-Disallow: /
-
 User-agent: *
 Disallow: /
